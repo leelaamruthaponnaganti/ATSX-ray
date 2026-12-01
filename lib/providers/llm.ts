@@ -38,7 +38,9 @@ export function getLlmSettings(): LlmSettings | null {
 
 async function postJson(url: string, body: unknown, headers: Record<string, string>): Promise<string | null> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
+  // Keep optional AI calls well below Vercel's serverless function limits.
+  // A slow provider must never turn into an empty HTTP response.
+  const timeout = setTimeout(() => controller.abort(), 3500);
   try {
     const response = await fetch(url, {
       method: "POST",

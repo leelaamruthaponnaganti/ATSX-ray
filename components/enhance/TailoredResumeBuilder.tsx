@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { gaugeTone } from "@/components/results/ScoreGauge";
+import { readBlobResponse, readJsonResponse } from "@/lib/client/api";
 import { EXPERIENCE_LEVELS } from "@/lib/constants";
 import type { AnalysisResult, EnhanceResponse, ExperienceLevel } from "@/lib/types";
 
@@ -68,8 +69,7 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
           beforeScore: result.score,
         }),
       });
-      const data = (await res.json()) as EnhanceResponse & { error?: { message?: string } };
-      if (!res.ok) throw new Error(data?.error?.message ?? "We could not tailor this resume. Please try again.");
+      const data = await readJsonResponse<EnhanceResponse>(res);
       setResponse(data);
       setEnhancedText(data.enhancedText);
       setCopied(false);
@@ -115,11 +115,8 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: enhancedText, fileName }),
       });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        throw new Error(data?.error?.message ?? "DOCX export failed.");
-      }
-      triggerDownload(await res.blob(), `${fileName}.docx`);
+      const blob = await readBlobResponse(res);
+      triggerDownload(blob, `${fileName}.docx`);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "DOCX export failed.");
     } finally {

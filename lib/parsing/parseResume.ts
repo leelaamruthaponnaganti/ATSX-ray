@@ -1,7 +1,5 @@
 import { LIMITS } from "../constants";
 import { normalizeText } from "../text/normalize";
-import { parseDocx } from "./parseDocx";
-import { parsePdf } from "./parsePdf";
 import { AnalysisRequestError, validateUpload, type UploadedFile } from "./validateFile";
 
 export const SCANNED_PDF_MESSAGE =
@@ -18,7 +16,28 @@ export interface ParsedDocument {
 
 export async function parseResume(file: UploadedFile): Promise<ParsedDocument> {
   const kind = validateUpload(file);
-  const extracted = kind === "pdf" ? await parsePdf(file.buffer) : { text: await parseDocx(file.buffer), pages: null };
+  let extracted: { text: string; pages: number | null };
+
+  // Load the heavy/native parsers only when a file is actually uploaded.
+  // This keeps JSON/demo analysis working even if pdf-parse or mammoth cannot
+  // be loaded in a serverless runtime, and keeps import failures catchable.
+  try {
+    if (kind === "pdf") {
+      const { parsePdf } = await import("./parsePdf");
+      extracted = await parsePdf(file.buffer);
+    } else {
+      const { parseDocx } = await import("./parseDocx");
+      extracted = { text: await parseDocx(file.buffer), pages: null };
+    }
+  } catch (error) {
+    if (error instanceof AnalysisRequestError) throw error;
+    throw new AnalysisRequestError(
+      "PARSER_UNAVAILABLE",
+      "The document parser could not be loaded in this environment. Paste the resume text instead or try again shortly.",
+      422,
+    );
+  }
+
   const rawText = extracted.text ?? "";
 
   if (rawText.replace(/\s/g, "").length < LIMITS.scannedPdfThreshold) {

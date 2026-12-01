@@ -1,7 +1,12 @@
-import { NextResponse } from "next/server";
+import { jsonOk, methodNotAllowed } from "@/lib/api/response";
 
 export const runtime = "nodejs";
 
 export function GET() {
-  return NextResponse.json({ status: "ok", engine: "hybrid-local", requiresApiKey: false });
+  return jsonOk({ status: "ok", engine: "hybrid-local", requiresApiKey: false });
 }
+
+export const POST = methodNotAllowed;
+export const PUT = methodNotAllowed;
+export const PATCH = methodNotAllowed;
+export const DELETE = methodNotAllowed;

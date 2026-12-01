@@ -21,6 +21,7 @@ import { ResumeUpload } from "@/components/input/ResumeUpload";
 import { AnalysisProgress } from "@/components/progress/AnalysisProgress";
 import { ResultsDashboard } from "@/components/results/ResultsDashboard";
 import { Card } from "@/components/ui/Card";
+import { readJsonResponse } from "@/lib/client/api";
 import { LIMITS } from "@/lib/constants";
 import {
   DEMO_RESUME_TEXT,
@@ -135,11 +136,7 @@ export default function Home() {
           });
         }
 
-        const payload = (await response.json()) as AnalysisResult & { error?: { message?: string } };
-        if (!response.ok) {
-          throw new Error(payload?.error?.message ?? "We could not analyze this resume. Please try again.");
-        }
-        return payload;
+        return await readJsonResponse<AnalysisResult>(response);
       };
 
       const [analysis] = await Promise.all([fetchAnalysis(), delay(1700)]);

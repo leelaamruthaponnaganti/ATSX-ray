@@ -124,6 +124,25 @@ async function postJson(path, body) {
   });
 }
 
+async function readJsonBody(response) {
+  const text = await response.text();
+  try {
+    return { ok: true, data: JSON.parse(text), text };
+  } catch {
+    return { ok: false, data: null, text };
+  }
+}
+
+function isJsonError(response, body, expectedStatus) {
+  return (
+    response.status === expectedStatus &&
+    body.ok &&
+    typeof body.data?.error?.code === "string" &&
+    typeof body.data?.error?.message === "string" &&
+    (response.headers.get("content-type") ?? "").includes("application/json")
+  );
+}
+
 function normalizeSimple(value) {
   return value.toLowerCase().replace(/[^a-z0-9+#\s-]/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -161,10 +180,40 @@ async function run() {
   const health = await fetch(`${BASE}/api/health`).then((response) => response.json()).catch(() => null);
   report("GET /api/health", health?.status === "ok", JSON.stringify(health ?? {}));
 
+  const wrongMethod = await fetch(`${BASE}/api/analyze`, { method: "GET" });
+  const wrongMethodBody = await readJsonBody(wrongMethod);
+  report(
+    "Unsupported method returns JSON 405",
+    isJsonError(wrongMethod, wrongMethodBody, 405),
+    `status ${wrongMethod.status}`,
+  );
+
+  const malformed = await fetch(`${BASE}/api/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{not-json",
+  });
+  const malformedBody = await readJsonBody(malformed);
+  report(
+    "Malformed JSON returns JSON 400",
+    isJsonError(malformed, malformedBody, 400),
+    `code ${malformedBody.data?.error?.code ?? "n/a"}`,
+  );
+
   const json = await postJson("/api/analyze", { resumeText: resume, jobDescription: jd, fileName: "Pasted resume text", fileType: "text" });
   const jsonData = await json.json();
   report("POST JSON analysis", json.status === 200 && assertResult(jsonData), `status ${json.status}, score ${jsonData?.score ?? "n/a"}`);
   report("Four-pillar weighting reported", /45%.*15%.*20%.*20%/.test(jsonData?.scoringNote ?? ""));
+
+  const { DEMO_RESUME_TEXT, SAMPLE_JOB_DESCRIPTION } = await import("../lib/sample-data.ts");
+  const demoResponse = await postJson("/api/analyze", {
+    resumeText: DEMO_RESUME_TEXT,
+    jobDescription: SAMPLE_JOB_DESCRIPTION,
+    fileName: "Demo resume (sample text)",
+    fileType: "text",
+  });
+  const demoData = await demoResponse.json();
+  report("Sample demo analysis works", demoResponse.status === 200 && assertResult(demoData), `status ${demoResponse.status}, score ${demoData?.score ?? "n/a"}`);
 
   const pdfForm = new FormData();
   pdfForm.append("resume", new File([makePdf(resume.replace(/\n/g, " "))], "resume.pdf", { type: "application/pdf" }));
@@ -306,22 +355,26 @@ async function run() {
   );
 
   const shortJd = await postJson("/api/analyze", { resumeText: resume, jobDescription: "too short" });
-  report("Short JD returns 400", shortJd.status === 400);
+  const shortJdBody = await readJsonBody(shortJd);
+  report("Short JD returns JSON 400", isJsonError(shortJd, shortJdBody, 400));
 
   const emptyResume = await postJson("/api/analyze", { resumeText: "", jobDescription: jd });
-  report("Empty resume returns 400", emptyResume.status === 400);
+  const emptyResumeBody = await readJsonBody(emptyResume);
+  report("Empty resume returns JSON 400", isJsonError(emptyResume, emptyResumeBody, 400));
 
   const wrongType = new FormData();
   wrongType.append("resume", new File([Buffer.from("hello")], "resume.txt", { type: "text/plain" }));
   wrongType.append("jobDescription", jd);
   const wrongResponse = await fetch(`${BASE}/api/analyze`, { method: "POST", body: wrongType });
-  report("Unsupported file returns 415", wrongResponse.status === 415);
+  const wrongResponseBody = await readJsonBody(wrongResponse);
+  report("Unsupported file returns JSON 415", isJsonError(wrongResponse, wrongResponseBody, 415));
 
   const huge = new FormData();
   huge.append("resume", new File([Buffer.alloc(10 * 1024 * 1024 + 1, 0x41)], "huge.pdf", { type: "application/pdf" }));
   huge.append("jobDescription", jd);
   const hugeResponse = await fetch(`${BASE}/api/analyze`, { method: "POST", body: huge });
-  report("Oversized file returns 413", hugeResponse.status === 413);
+  const hugeResponseBody = await readJsonBody(hugeResponse);
+  report("Oversized file returns JSON 413", isJsonError(hugeResponse, hugeResponseBody, 413));
 
   console.log(`\n${passed} passed, ${failed} failed\n`);
   if (failed > 0) process.exitCode = 1;
