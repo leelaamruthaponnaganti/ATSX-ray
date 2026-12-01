@@ -1,9 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // pdf-parse (pdfjs-dist + native canvas) and mammoth must stay outside the
-  // server bundle so their dynamic requires keep working at runtime.
-  serverExternalPackages: ["pdf-parse", "mammoth"],
+  // Mammoth is CommonJS with separate browser mappings; leaving it external
+  // avoids bundler-specific require rewrites. PDF parsing now uses unpdf,
+  // a serverless-safe pure-JS build that should be bundled normally.
+  serverExternalPackages: ["mammoth"],
 };
 
 export default nextConfig;

@@ -44,11 +44,11 @@ export async function POST(request: NextRequest) {
         if (resumeText.trim().length < LIMITS.minResumeChars) {
           throw new AnalysisRequestError(
             "RESUME_TOO_SHORT",
-            "Please paste at least 80 characters of resume text, or upload a PDF/DOCX file.",
+            "Please paste at least 80 characters of resume text, or upload a PDF, DOCX, or TXT file.",
             400,
           );
         }
-      } else {
+      } else if (contentType.includes("multipart/form-data")) {
         const formData = await request.formData();
         const upload = formData.get("resume");
         const description = formData.get("jobDescription");
@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
         if (!(upload instanceof File)) {
           throw new AnalysisRequestError(
             "MISSING_RESUME",
-            "Please upload a PDF or DOCX resume before analyzing.",
+            "Please upload a PDF, DOCX, or TXT resume before analyzing.",
             400,
           );
         }
@@ -75,6 +75,12 @@ export async function POST(request: NextRequest) {
         fileType = parsed.fileType;
         fileSize = parsed.fileSize;
         pages = parsed.pages;
+      } else {
+        throw new AnalysisRequestError(
+          "UNSUPPORTED_CONTENT_TYPE",
+          "Send the resume as JSON text or a multipart PDF, DOCX, or TXT upload.",
+          415,
+        );
       }
 
       if (jobDescription.trim().length < LIMITS.minJobDescriptionChars) {

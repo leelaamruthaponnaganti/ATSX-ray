@@ -1,5 +1,6 @@
 import { LIMITS } from "../constants";
 import { normalizeText } from "../text/normalize";
+import type { SupportedFileKind } from "./fileKind";
 import { AnalysisRequestError, validateUpload, type UploadedFile } from "./validateFile";
 
 export const SCANNED_PDF_MESSAGE =
@@ -9,25 +10,34 @@ export interface ParsedDocument {
   rawText: string;
   text: string;
   fileName: string;
-  fileType: string;
+  fileType: SupportedFileKind;
   fileSize: number;
   pages: number | null;
 }
 
+/**
+ * Parses only after validation. Heavy parsers are imported dynamically so a
+ * serverless cold start never loads them for JSON/text/demo analysis, and an
+ * import failure is converted into a JSON API error.
+ */
 export async function parseResume(file: UploadedFile): Promise<ParsedDocument> {
   const kind = validateUpload(file);
-  let extracted: { text: string; pages: number | null };
+  let rawText = "";
+  let pages: number | null = null;
 
-  // Load the heavy/native parsers only when a file is actually uploaded.
-  // This keeps JSON/demo analysis working even if pdf-parse or mammoth cannot
-  // be loaded in a serverless runtime, and keeps import failures catchable.
   try {
     if (kind === "pdf") {
       const { parsePdf } = await import("./parsePdf");
-      extracted = await parsePdf(file.buffer);
-    } else {
+      const extracted = await parsePdf(file.buffer);
+      rawText = extracted.text;
+      pages = extracted.pages;
+    } else if (kind === "docx") {
       const { parseDocx } = await import("./parseDocx");
-      extracted = { text: await parseDocx(file.buffer), pages: null };
+      const extracted = await parseDocx(file.buffer);
+      rawText = extracted.text;
+    } else {
+      const { parsePlainText } = await import("./parsePlainText");
+      rawText = parsePlainText(file.buffer).text;
     }
   } catch (error) {
     if (error instanceof AnalysisRequestError) throw error;
@@ -38,10 +48,16 @@ export async function parseResume(file: UploadedFile): Promise<ParsedDocument> {
     );
   }
 
-  const rawText = extracted.text ?? "";
-
   if (rawText.replace(/\s/g, "").length < LIMITS.scannedPdfThreshold) {
-    throw new AnalysisRequestError("NO_SELECTABLE_TEXT", SCANNED_PDF_MESSAGE, 422);
+    if (kind === "pdf") {
+      // Keep the exact user-facing scanned guard unchanged.
+      throw new AnalysisRequestError("NO_SELECTABLE_TEXT", SCANNED_PDF_MESSAGE, 422);
+    }
+    throw new AnalysisRequestError(
+      "NO_SELECTABLE_TEXT",
+      "We could not extract selectable text from this file. Paste the resume text instead.",
+      422,
+    );
   }
 
   const text = normalizeText(rawText);
@@ -59,6 +75,6 @@ export async function parseResume(file: UploadedFile): Promise<ParsedDocument> {
     fileName: file.name,
     fileType: kind,
     fileSize: file.size,
-    pages: extracted.pages,
+    pages,
   };
 }

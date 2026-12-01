@@ -4,6 +4,8 @@ import { useRef, useState } from "react";
 import { CheckCircle2, ClipboardPaste, FileText, RotateCcw, Sparkles, UploadCloud, X } from "lucide-react";
 import { LIMITS } from "@/lib/constants";
 
+const TEXT_EXTENSIONS = new Set(["txt", "text", "md", "markdown"]);
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
@@ -36,18 +38,41 @@ export function ResumeUpload({
 
   const openPicker = () => inputRef.current?.click();
 
-  const acceptFile = (candidate: File | undefined) => {
+  const acceptFile = async (candidate: File | undefined) => {
     if (!candidate) return;
     setLocalError(null);
-    const extension = candidate.name.toLowerCase().split(".").pop();
-    if (extension !== "pdf" && extension !== "docx") {
-      setLocalError("Please choose a PDF or DOCX file.");
+    const extension = candidate.name.toLowerCase().split(".").pop() ?? "";
+    const isDocument = extension === "pdf" || extension === "docx";
+    const isText = TEXT_EXTENSIONS.has(extension);
+    if (!isDocument && !isText) {
+      setLocalError("Please choose a PDF, DOCX, or TXT file.");
+      return;
+    }
+    if (candidate.size === 0) {
+      setLocalError("That file is empty. Export your resume again or paste the text instead.");
       return;
     }
     if (candidate.size > LIMITS.maxFileBytes) {
       setLocalError("That file is over 10 MB. Try a smaller export or paste the text instead.");
       return;
     }
+
+    if (isText) {
+      try {
+        const text = await candidate.text();
+        if (!text.trim()) {
+          setLocalError("That text file is empty. Paste the resume text instead.");
+          return;
+        }
+        onFile(null);
+        onPastedText(text);
+        setPasteMode(true);
+      } catch {
+        setLocalError("We could not read that text file. Paste the resume text instead.");
+      }
+      return;
+    }
+
     onPastedText("");
     onFile(candidate);
   };
@@ -87,7 +112,7 @@ export function ResumeUpload({
         <input
           ref={inputRef}
           type="file"
-          accept=".pdf,.docx"
+          accept=".pdf,.docx,.txt,.text,.md,.markdown,text/plain,text/markdown"
           className="hidden"
           onChange={(event) => {
             acceptFile(event.target.files?.[0]);
@@ -98,7 +123,7 @@ export function ResumeUpload({
           <UploadCloud size={21} />
         </div>
         <p className="text-sm font-semibold text-slate-800">Drop your resume here</p>
-        <p className="mt-1.5 text-xs text-slate-400">PDF or DOCX · up to 10 MB · text-based files</p>
+        <p className="mt-1.5 text-xs text-slate-400">PDF, DOCX, or TXT · up to 10 MB · text-based files</p>
         <button
           type="button"
           onClick={(event) => {

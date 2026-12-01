@@ -21,7 +21,8 @@ import { ResumeUpload } from "@/components/input/ResumeUpload";
 import { AnalysisProgress } from "@/components/progress/AnalysisProgress";
 import { ResultsDashboard } from "@/components/results/ResultsDashboard";
 import { Card } from "@/components/ui/Card";
-import { readJsonResponse } from "@/lib/client/api";
+import { ApiResponseError, readJsonResponse, RECOVERABLE_PARSER_CODES } from "@/lib/client/api";
+import { extractFileOnClient } from "@/lib/client/extractFile";
 import { LIMITS } from "@/lib/constants";
 import {
   DEMO_RESUME_TEXT,
@@ -113,30 +114,54 @@ export default function Home() {
     }, 60);
 
     try {
+      const postTextAnalysis = async (
+        resumeText: string,
+        fileName: string,
+        fileType = "text",
+      ): Promise<AnalysisResult> => {
+        const response = await fetch("/api/analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ resumeText, jobDescription: jd, fileName, fileType }),
+          signal: controller.signal,
+        });
+        return await readJsonResponse<AnalysisResult>(response);
+      };
+
+      const postFileAnalysis = async (upload: File): Promise<AnalysisResult> => {
+        const formData = new FormData();
+        formData.append("resume", upload);
+        formData.append("jobDescription", jd);
+        const response = await fetch("/api/analyze", {
+          method: "POST",
+          body: formData,
+          signal: controller.signal,
+        });
+        return await readJsonResponse<AnalysisResult>(response);
+      };
+
       const fetchAnalysis = async (): Promise<AnalysisResult> => {
-        let response: Response;
         const useFile = !resumeOverride && file && !demoActive && !lowDemoActive && pastedText.trim().length === 0;
+
         if (useFile) {
-          const formData = new FormData();
-          formData.append("resume", file);
-          formData.append("jobDescription", jd);
-          response = await fetch("/api/analyze", { method: "POST", body: formData, signal: controller.signal });
-        } else {
-          const resumeText = resumeOverride ?? (demoActive ? DEMO_RESUME_TEXT : pastedText);
-          response = await fetch("/api/analyze", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              resumeText,
-              jobDescription: jd,
-              fileName: override?.fileName ?? (demoActive ? "Demo resume (sample text)" : "Pasted resume text"),
-              fileType: "text",
-            }),
-            signal: controller.signal,
-          });
+          try {
+            return await postFileAnalysis(file);
+          } catch (caught) {
+            const recoverable =
+              caught instanceof ApiResponseError && RECOVERABLE_PARSER_CODES.has(caught.code);
+            if (!recoverable) throw caught;
+
+            const extracted = await extractFileOnClient(file);
+            if (extracted.text.replace(/\s/g, "").length < LIMITS.scannedPdfThreshold) throw caught;
+            return await postTextAnalysis(extracted.text, extracted.fileName, extracted.fileType);
+          }
         }
 
-        return await readJsonResponse<AnalysisResult>(response);
+        const resumeText = resumeOverride ?? (demoActive ? DEMO_RESUME_TEXT : pastedText);
+        return await postTextAnalysis(
+          resumeText,
+          override?.fileName ?? (demoActive ? "Demo resume (sample text)" : "Pasted resume text"),
+        );
       };
 
       const [analysis] = await Promise.all([fetchAnalysis(), delay(1700)]);

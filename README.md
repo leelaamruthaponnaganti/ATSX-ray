@@ -30,8 +30,8 @@ npm.cmd run smoke   # with the dev server running
 ## Architecture
 
 ```text
-app/api/analyze/route.ts   Multipart upload (pdf-parse / mammoth) or JSON pasted text
-lib/parsing/               Magic-byte validation, friendly error taxonomy
+app/api/analyze/route.ts   Multipart upload (unpdf / mammoth / plain text) or JSON pasted text
+lib/parsing/               Magic-byte validation, serverless-safe parsers, friendly error taxonomy
 lib/text/                  Normalization, tokenization, synonym dictionary, fuzzy matching
 lib/analysis/              JD keyword ranking, TF-IDF cosine, matching, impact, structure, scoring
 lib/providers/             Hybrid-local engine + optional OpenAI/Gemini hook
@@ -41,7 +41,7 @@ lib/sample-data.ts         One-click demo resume + job description
 
 ### Scoring
 
-`hard skills 30% + role alignment 25% + soft skills 15% + bullet impact 15% + structure 15% − stuffing penalty (max 10)`.
+`hard skills & domain 45% + role/title alignment 15% + contextual experience & quantified impact 20% + ATS parsability 20%, minus a capped keyword-stuffing penalty`.
 
 Hard/soft skill scores are weighted coverage: exact matches earn full credit, synonym matches 0.78, partial/fuzzy matches ~0.55–0.72. Role alignment combines TF-IDF cosine similarity, critical-requirement coverage and exact-match ratio. Every pill in the UI has a tooltip explaining why it was classified that way.
 

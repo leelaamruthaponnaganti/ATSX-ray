@@ -104,6 +104,18 @@ function makePdf(text) {
   return Buffer.from(pdf, "latin1");
 }
 
+async function makeDocx(text) {
+  const { Document, Packer, Paragraph } = await import("docx");
+  const document = new Document({
+    sections: [
+      {
+        children: text.split("\n").map((line) => new Paragraph({ text: line })),
+      },
+    ],
+  });
+  return Buffer.from(await Packer.toBuffer(document));
+}
+
 let passed = 0;
 let failed = 0;
 function report(name, ok, detail = "") {
@@ -124,6 +136,13 @@ async function postJson(path, body) {
   });
 }
 
+async function postForm(path, file, jobDescription, fileName = "resume") {
+  const form = new FormData();
+  form.append("resume", new File([file], fileName));
+  form.append("jobDescription", jobDescription);
+  return fetch(`${BASE}${path}`, { method: "POST", body: form });
+}
+
 async function readJsonBody(response) {
   const text = await response.text();
   try {
@@ -133,13 +152,25 @@ async function readJsonBody(response) {
   }
 }
 
+async function safeJson(response) {
+  const body = await readJsonBody(response);
+  if (!body.ok || !isJsonContentType(response)) {
+    throw new Error(`Expected JSON response, got ${response.status} ${response.headers.get("content-type") ?? "?"}: ${body.text.slice(0, 160)}`);
+  }
+  return body.data;
+}
+
+function isJsonContentType(response) {
+  return /(?:^|;)\s*application\/(?:[\w.+-]+\+)?json\b/i.test(response.headers.get("content-type") ?? "");
+}
+
 function isJsonError(response, body, expectedStatus) {
   return (
     response.status === expectedStatus &&
     body.ok &&
+    isJsonContentType(response) &&
     typeof body.data?.error?.code === "string" &&
-    typeof body.data?.error?.message === "string" &&
-    (response.headers.get("content-type") ?? "").includes("application/json")
+    typeof body.data?.error?.message === "string"
   );
 }
 
@@ -177,16 +208,19 @@ function assertResult(data) {
 async function run() {
   console.log(`\nSmoke testing ${BASE}\n`);
 
-  const health = await fetch(`${BASE}/api/health`).then((response) => response.json()).catch(() => null);
-  report("GET /api/health", health?.status === "ok", JSON.stringify(health ?? {}));
+  const healthResponse = await fetch(`${BASE}/api/health`);
+  const health = await safeJson(healthResponse);
+  report("GET /api/health", healthResponse.status === 200 && health?.status === "ok", JSON.stringify(health ?? {}));
 
-  const wrongMethod = await fetch(`${BASE}/api/analyze`, { method: "GET" });
-  const wrongMethodBody = await readJsonBody(wrongMethod);
-  report(
-    "Unsupported method returns JSON 405",
-    isJsonError(wrongMethod, wrongMethodBody, 405),
-    `status ${wrongMethod.status}`,
-  );
+  for (const path of ["/api/analyze", "/api/enhance", "/api/export-docx"]) {
+    const response = await fetch(`${BASE}${path}`, { method: "GET" });
+    const body = await readJsonBody(response);
+    report(`${path} wrong method returns JSON 405`, isJsonError(response, body, 405), `status ${response.status}`);
+  }
+
+  const healthPost = await fetch(`${BASE}/api/health`, { method: "POST" });
+  const healthPostBody = await readJsonBody(healthPost);
+  report("/api/health wrong method returns JSON 405", isJsonError(healthPost, healthPostBody, 405));
 
   const malformed = await fetch(`${BASE}/api/analyze`, {
     method: "POST",
@@ -200,44 +234,139 @@ async function run() {
     `code ${malformedBody.data?.error?.code ?? "n/a"}`,
   );
 
-  const json = await postJson("/api/analyze", { resumeText: resume, jobDescription: jd, fileName: "Pasted resume text", fileType: "text" });
-  const jsonData = await json.json();
-  report("POST JSON analysis", json.status === 200 && assertResult(jsonData), `status ${json.status}, score ${jsonData?.score ?? "n/a"}`);
+  const wrongContentType = await fetch(`${BASE}/api/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain" },
+    body: resume,
+  });
+  const wrongContentTypeBody = await readJsonBody(wrongContentType);
+  report("Unsupported content type returns JSON 415", isJsonError(wrongContentType, wrongContentTypeBody, 415));
+
+  const json = await postJson("/api/analyze", {
+    resumeText: resume,
+    jobDescription: jd,
+    fileName: "Pasted resume text",
+    fileType: "text",
+  });
+  const jsonData = await safeJson(json);
+  report(
+    "POST JSON analysis",
+    json.status === 200 && assertResult(jsonData),
+    `status ${json.status}, score ${jsonData?.score ?? "n/a"}`,
+  );
   report("Four-pillar weighting reported", /45%.*15%.*20%.*20%/.test(jsonData?.scoringNote ?? ""));
 
-  const { DEMO_RESUME_TEXT, SAMPLE_JOB_DESCRIPTION } = await import("../lib/sample-data.ts");
+  const clientExtracted = await postJson("/api/analyze", {
+    resumeText: resume,
+    jobDescription: jd,
+    fileName: "client-extracted.txt",
+    fileType: "text",
+  });
+  const clientExtractedData = await safeJson(clientExtracted);
+  report(
+    "Client-extracted text analysis",
+    clientExtracted.status === 200 && assertResult(clientExtractedData),
+    `status ${clientExtracted.status}, score ${clientExtractedData?.score ?? "n/a"}`,
+  );
+
+  const { DEMO_RESUME_TEXT, SAMPLE_JOB_DESCRIPTION, LOW_SCORE_DEMO_RESUME, LOW_SCORE_SAMPLE_JOB_DESCRIPTION } =
+    await import("../lib/sample-data.ts");
   const demoResponse = await postJson("/api/analyze", {
     resumeText: DEMO_RESUME_TEXT,
     jobDescription: SAMPLE_JOB_DESCRIPTION,
     fileName: "Demo resume (sample text)",
     fileType: "text",
   });
-  const demoData = await demoResponse.json();
-  report("Sample demo analysis works", demoResponse.status === 200 && assertResult(demoData), `status ${demoResponse.status}, score ${demoData?.score ?? "n/a"}`);
+  const demoData = await safeJson(demoResponse);
+  report(
+    "Sample demo analysis works",
+    demoResponse.status === 200 && assertResult(demoData),
+    `status ${demoResponse.status}, score ${demoData?.score ?? "n/a"}`,
+  );
 
-  const pdfForm = new FormData();
-  pdfForm.append("resume", new File([makePdf(resume.replace(/\n/g, " "))], "resume.pdf", { type: "application/pdf" }));
-  pdfForm.append("jobDescription", jd);
-  const pdfResponse = await fetch(`${BASE}/api/analyze`, { method: "POST", body: pdfForm });
-  const pdfData = await pdfResponse.json();
-  report("POST multipart PDF analysis", pdfResponse.status === 200 && assertResult(pdfData), `status ${pdfResponse.status}, chars ${pdfData?.xray?.rawText?.length ?? 0}`);
+  const oneClickResponse = await postJson("/api/analyze", {
+    resumeText: LOW_SCORE_DEMO_RESUME,
+    jobDescription: LOW_SCORE_SAMPLE_JOB_DESCRIPTION,
+    fileName: "Low-score demo resume",
+    fileType: "text",
+  });
+  const oneClickData = await safeJson(oneClickResponse);
+  report(
+    "One-click demo analysis works",
+    oneClickResponse.status === 200 && assertResult(oneClickData),
+    `status ${oneClickResponse.status}, score ${oneClickData?.score ?? "n/a"}`,
+  );
 
-  const scannedForm = new FormData();
-  scannedForm.append("resume", new File([makePdf("Jordan Lee jordan@example.com")], "scanned.pdf", { type: "application/pdf" }));
-  scannedForm.append("jobDescription", jd);
-  const scannedResponse = await fetch(`${BASE}/api/analyze`, { method: "POST", body: scannedForm });
-  const scannedData = await scannedResponse.json();
+  const pdfResponse = await postForm("/api/analyze", makePdf(resume.replace(/\n/g, " ")), jd, "resume.pdf");
+  const pdfData = await safeJson(pdfResponse);
+  report(
+    "Multipart PDF analysis (unpdf)",
+    pdfResponse.status === 200 && assertResult(pdfData),
+    `status ${pdfResponse.status}, chars ${pdfData?.xray?.rawText?.length ?? 0}, pages ${pdfData?.xray?.metadata?.pages ?? "n/a"}`,
+  );
+
+  const docxResponse = await postForm("/api/analyze", await makeDocx(resume), jd, "resume.docx");
+  const docxData = await safeJson(docxResponse);
+  report(
+    "Multipart DOCX analysis (mammoth)",
+    docxResponse.status === 200 && assertResult(docxData),
+    `status ${docxResponse.status}, chars ${docxData?.xray?.rawText?.length ?? 0}`,
+  );
+
+  const txtResponse = await postForm("/api/analyze", Buffer.from(resume, "utf8"), jd, "resume.txt");
+  const txtData = await safeJson(txtResponse);
+  report(
+    "Multipart TXT analysis (plain text)",
+    txtResponse.status === 200 && assertResult(txtData),
+    `status ${txtResponse.status}, chars ${txtData?.xray?.rawText?.length ?? 0}`,
+  );
+
+  const scannedResponse = await postForm(
+    "/api/analyze",
+    makePdf("Jordan Lee jordan@example.com"),
+    jd,
+    "scanned.pdf",
+  );
+  const scannedBody = await readJsonBody(scannedResponse);
   report(
     "Scanned/image PDF guard",
-    scannedResponse.status === 422 && scannedData?.error?.message === "Scanned/Image PDF Detected: ATS bots cannot read images. Please upload a text-based PDF or DOCX.",
-    `status ${scannedResponse.status}`,
+    isJsonError(scannedResponse, scannedBody, 422) &&
+      scannedBody.data?.error?.message ===
+        "Scanned/Image PDF Detected: ATS bots cannot read images. Please upload a text-based PDF or DOCX.",
+    `status ${scannedResponse.status}, code ${scannedBody.data?.error?.code ?? "n/a"}`,
+  );
+
+  const corruptPdfResponse = await postForm(
+    "/api/analyze",
+    Buffer.from("%PDF-1.4 this is not a valid PDF", "latin1"),
+    jd,
+    "corrupt.pdf",
+  );
+  const corruptPdfBody = await readJsonBody(corruptPdfResponse);
+  report(
+    "Corrupt PDF returns JSON error",
+    isJsonError(corruptPdfResponse, corruptPdfBody, 422) && corruptPdfBody.data?.error?.code === "PDF_UNREADABLE",
+    `status ${corruptPdfResponse.status}, code ${corruptPdfBody.data?.error?.code ?? "n/a"}`,
+  );
+
+  const corruptDocxResponse = await postForm(
+    "/api/analyze",
+    Buffer.from("PK\x03\x04word/document.xml not really a zip", "latin1"),
+    jd,
+    "corrupt.docx",
+  );
+  const corruptDocxBody = await readJsonBody(corruptDocxResponse);
+  report(
+    "Corrupt DOCX returns JSON error",
+    isJsonError(corruptDocxResponse, corruptDocxBody, 422) && corruptDocxBody.data?.error?.code === "DOCX_UNREADABLE",
+    `status ${corruptDocxResponse.status}, code ${corruptDocxBody.data?.error?.code ?? "n/a"}`,
   );
 
   const stuffed = await postJson("/api/analyze", {
     resumeText: `${resume}\nReact React React React React React`,
     jobDescription: jd,
   });
-  const stuffedData = await stuffed.json();
+  const stuffedData = await safeJson(stuffed);
   report("Keyword stuffing guard (>4)", stuffed.status === 200 && stuffedData?.impact?.stuffing?.length > 0, `flags ${stuffedData?.impact?.stuffing?.length ?? 0}`);
 
   const enhance = await postJson("/api/enhance", {
@@ -249,7 +378,7 @@ async function run() {
     missingKeywords: ["React", "TypeScript", "Next.js", "Tailwind CSS", "CI/CD", "GraphQL"],
     beforeScore: 40,
   });
-  const enhanceData = await enhance.json();
+  const enhanceData = await safeJson(enhance);
   const preservedHeadings = ["SUMMARY", "TECHNICAL SKILLS", "EXPERIENCE", "EDUCATION"].every(
     (heading) => new RegExp(`^${heading}$`, "m").test(enhanceData?.enhancedText ?? ""),
   );
@@ -271,7 +400,7 @@ async function run() {
     fileName: "Graduate resume",
     fileType: "text",
   });
-  const graduateAnalysis = await graduateAnalysisResponse.json();
+  const graduateAnalysis = await safeJson(graduateAnalysisResponse);
   const bannedFound = BANNED.filter((term) => keywordTerms(graduateAnalysis).includes(term));
   report(
     "Junk keyword extraction filter",
@@ -299,7 +428,7 @@ async function run() {
     missingKeywords: graduateAnalysis?.skills?.missing?.map((item) => item.keyword) ?? [],
     beforeScore: graduateAnalysis?.score,
   });
-  const graduateTailored = await graduateEnhance.json();
+  const graduateTailored = await safeJson(graduateEnhance);
   const tailoredText = graduateTailored?.enhancedText ?? "";
   const requiredRealSections = ["SUMMARY", "TECHNICAL SKILLS", "PERSONAL SKILLS", "EDUCATION", "CERTIFICATIONS", "ACHIEVEMENTS", "HACKATHONS", "COURSEWORK"];
   const preservedReal = requiredRealSections.every((heading) => new RegExp(`^${heading}$`, "m").test(tailoredText));
@@ -354,6 +483,10 @@ async function run() {
     `status ${exportResponse.status}, ${docxBytes.length} bytes`,
   );
 
+  const exportError = await postJson("/api/export-docx", { text: "short" });
+  const exportErrorBody = await readJsonBody(exportError);
+  report("DOCX export error returns JSON 400", isJsonError(exportError, exportErrorBody, 400));
+
   const shortJd = await postJson("/api/analyze", { resumeText: resume, jobDescription: "too short" });
   const shortJdBody = await readJsonBody(shortJd);
   report("Short JD returns JSON 400", isJsonError(shortJd, shortJdBody, 400));
@@ -363,7 +496,7 @@ async function run() {
   report("Empty resume returns JSON 400", isJsonError(emptyResume, emptyResumeBody, 400));
 
   const wrongType = new FormData();
-  wrongType.append("resume", new File([Buffer.from("hello")], "resume.txt", { type: "text/plain" }));
+  wrongType.append("resume", new File([Buffer.from("hello")], "resume.exe", { type: "application/octet-stream" }));
   wrongType.append("jobDescription", jd);
   const wrongResponse = await fetch(`${BASE}/api/analyze`, { method: "POST", body: wrongType });
   const wrongResponseBody = await readJsonBody(wrongResponse);
