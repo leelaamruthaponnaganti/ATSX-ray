@@ -25,7 +25,9 @@ npm.cmd run smoke   # with the dev server running
 1. **Semantic + exact matching** — canonical synonym groups make `ReactJS` → `React`, `managed teams` → `project management`, `JS` → `JavaScript`. Stemming and fuzzy matching add partial credit instead of false negatives.
 2. **Recruiter's Eye X-Ray** — a split view of structure checks, metadata and the verbatim raw text produced by the parser, so broken columns, tables and image-only PDFs are immediately visible.
 3. **Anti-stuffing & impact** — metrics (`%`, `$`, counts), action verbs, weak phrasing, repeated bullet openers and keyword density are checked explicitly. Stuffing *reduces* the score.
-4. **One uninterrupted page** — input → animated progress → interactive bento-style results, with responsive layouts and reduced-motion support.
+4. **Structured tailored resumes** — deterministic and optional LLM rewrites are normalized into Header, Professional Summary, Skills, Experience/Projects and Education & Certifications. The Professional Summary never names the target company and stays focused on the candidate's strengths and career goal.
+5. **Selectable ATS templates** — Classic ATS, Modern Clean and Fresher / Entry-Level previews share one single-column source of truth; the selected template drives the preview, copy, `.txt` and `.docx` output.
+6. **One uninterrupted page** — input → animated progress → interactive bento-style results, with responsive layouts and reduced-motion support.
 
 ## Architecture
 
@@ -34,6 +36,7 @@ app/api/analyze/route.ts   Multipart upload (unpdf / mammoth / plain text) or JS
 lib/parsing/               Magic-byte validation, serverless-safe parsers, friendly error taxonomy
 lib/text/                  Normalization, tokenization, synonym dictionary, fuzzy matching
 lib/analysis/              JD keyword ranking, TF-IDF cosine, matching, impact, structure, scoring
+lib/enhancement/           Truthful tailoring, structured resume parser, ATS-safe templates
 lib/providers/             Hybrid-local engine + optional OpenAI/Gemini hook
 components/                Input, progress and results dashboard UI
 lib/sample-data.ts         One-click demo resume + job description

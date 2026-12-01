@@ -1,13 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { AlertCircle, CheckCircle2, Copy, Download, FileText, Loader2, Sparkles } from "lucide-react";
+import { TailoredResumePreview } from "@/components/enhance/TailoredResumePreview";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
 import { SectionHeading } from "@/components/ui/SectionHeading";
 import { gaugeTone } from "@/components/results/ScoreGauge";
 import { readBlobResponse, readJsonResponse } from "@/lib/client/api";
 import { EXPERIENCE_LEVELS } from "@/lib/constants";
+import { parseStructuredResume } from "@/lib/enhancement/resumeStructure";
+import {
+  DEFAULT_RESUME_TEMPLATE,
+  RESUME_TEMPLATES,
+  renderStructuredResume,
+  type ResumeTemplateId,
+} from "@/lib/enhancement/resumeTemplates";
 import type { AnalysisResult, EnhanceResponse, ExperienceLevel } from "@/lib/types";
 
 function inferLevel(text: string): ExperienceLevel {
@@ -43,14 +51,19 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
   const [targetRole, setTargetRole] = useState(result.detectedRole ?? "");
   const [targetCompany, setTargetCompany] = useState("");
   const [experienceLevel, setExperienceLevel] = useState<ExperienceLevel>(() => inferLevel(result.xray.rawText));
-  const [enhancedText, setEnhancedText] = useState("");
+  const [sourceText, setSourceText] = useState("");
+  const [templateId, setTemplateId] = useState<ResumeTemplateId>(DEFAULT_RESUME_TEMPLATE);
+  const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
   const [response, setResponse] = useState<EnhanceResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState<"docx" | "txt" | null>(null);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fileName = `${slug(targetRole || "target-role")}-${slug(targetCompany || "company")}-tailored-resume`;
+  const structured = useMemo(() => parseStructuredResume(sourceText), [sourceText]);
+  const renderedText = sourceText ? renderStructuredResume(structured, templateId) : "";
+  const activeTemplate = RESUME_TEMPLATES.find((template) => template.id === templateId) ?? RESUME_TEMPLATES[0];
+  const fileName = `${slug(targetRole || "target-role")}-${slug(targetCompany || "company")}-${templateId}-tailored-resume`;
 
   async function generate() {
     setError(null);
@@ -71,7 +84,8 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
       });
       const data = await readJsonResponse<EnhanceResponse>(res);
       setResponse(data);
-      setEnhancedText(data.enhancedText);
+      setSourceText(data.enhancedText);
+      setViewMode("preview");
       setCopied(false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Something went wrong. Please try again.");
@@ -81,12 +95,12 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
   }
 
   async function copy() {
-    if (!enhancedText) return;
+    if (!renderedText) return;
     try {
-      await navigator.clipboard.writeText(enhancedText);
+      await navigator.clipboard.writeText(renderedText);
     } catch {
       const helper = document.createElement("textarea");
-      helper.value = enhancedText;
+      helper.value = renderedText;
       helper.style.position = "fixed";
       helper.style.opacity = "0";
       document.body.appendChild(helper);
@@ -99,21 +113,21 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
   }
 
   function downloadTxt() {
-    if (!enhancedText) return;
+    if (!renderedText) return;
     setExporting("txt");
-    triggerDownload(new Blob([enhancedText], { type: "text/plain;charset=utf-8" }), `${fileName}.txt`);
+    triggerDownload(new Blob([renderedText], { type: "text/plain;charset=utf-8" }), `${fileName}.txt`);
     window.setTimeout(() => setExporting(null), 400);
   }
 
   async function downloadDocx() {
-    if (!enhancedText) return;
+    if (!renderedText) return;
     setExporting("docx");
     setError(null);
     try {
       const res = await fetch("/api/export-docx", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: enhancedText, fileName }),
+        body: JSON.stringify({ text: renderedText, fileName }),
       });
       const blob = await readBlobResponse(res);
       triggerDownload(blob, `${fileName}.docx`);
@@ -176,10 +190,14 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
           className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-indigo-500/20 transition enabled:hover:bg-indigo-500 disabled:cursor-not-allowed disabled:bg-slate-300"
         >
           {loading ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
-          {loading ? "Building tailored resume…" : enhancedText ? "Regenerate Tailored Resume" : "Generate Tailored Resume"}
+          {loading ? "Building tailored resume…" : renderedText ? "Regenerate Tailored Resume" : "Generate Tailored Resume"}
         </button>
         <span className="text-[11px] text-slate-500">Works offline. Uses Gemini/OpenAI automatically when a key is configured.</span>
       </div>
+
+      <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
+        The company name is used for targeting only. It is never included in the Professional Summary.
+      </p>
 
       {error ? (
         <p className="mt-3 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700" role="alert">
@@ -222,7 +240,7 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
                     <span key={keyword} className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">{keyword}</span>
                   ))
                 ) : (
-                  <span className="text-[11px] text-slate-400">Added to Technical Skills only.</span>
+                  <span className="text-[11px] text-slate-400">Added to Skills only.</span>
                 )}
               </div>
             </div>
@@ -230,7 +248,46 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
 
           <div>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-bold text-slate-800">Edit your tailored resume</p>
+              <p className="text-xs font-bold text-slate-800">ATS template</p>
+              <div className="inline-flex rounded-xl border border-line bg-white p-1">
+                {RESUME_TEMPLATES.map((template) => (
+                  <button
+                    key={template.id}
+                    type="button"
+                    aria-pressed={templateId === template.id}
+                    onClick={() => setTemplateId(template.id)}
+                    className={`rounded-lg px-3 py-1.5 text-[11px] font-bold transition ${
+                      templateId === template.id
+                        ? "bg-indigo-600 text-white shadow-sm"
+                        : "text-slate-600 hover:bg-indigo-50 hover:text-indigo-700"
+                    }`}
+                  >
+                    {template.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="mb-3 text-[11px] text-slate-500">{activeTemplate.description}</p>
+
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg border border-line bg-white p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("preview")}
+                  aria-pressed={viewMode === "preview"}
+                  className={`rounded-md px-3 py-1.5 transition ${viewMode === "preview" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"}`}
+                >
+                  Structured preview
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("edit")}
+                  aria-pressed={viewMode === "edit"}
+                  className={`rounded-md px-3 py-1.5 transition ${viewMode === "edit" ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"}`}
+                >
+                  Edit source
+                </button>
+              </div>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -258,14 +315,22 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
                 </button>
               </div>
             </div>
-            <textarea
-              value={enhancedText}
-              onChange={(event) => setEnhancedText(event.target.value)}
-              rows={22}
-              spellCheck={false}
-              aria-label="Editable tailored resume"
-              className="w-full resize-y rounded-xl border border-line bg-white px-4 py-3 font-mono text-[11px] leading-[1.7] text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-4 focus:ring-indigo-50"
-            />
+
+            {viewMode === "preview" ? (
+              <TailoredResumePreview text={renderedText} templateId={templateId} />
+            ) : (
+              <textarea
+                value={sourceText}
+                onChange={(event) => {
+                  setSourceText(event.target.value);
+                  setCopied(false);
+                }}
+                rows={22}
+                spellCheck={false}
+                aria-label="Editable tailored resume"
+                className="w-full resize-y rounded-xl border border-line bg-white px-4 py-3 font-mono text-[11px] leading-[1.7] text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-4 focus:ring-indigo-50"
+              />
+            )}
           </div>
         </div>
       ) : null}

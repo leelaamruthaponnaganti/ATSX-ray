@@ -4,7 +4,23 @@ import { Document, HeadingLevel, Packer, Paragraph } from "docx";
 
 export const runtime = "nodejs";
 
-const HEADINGS = new Set(["SUMMARY", "TECHNICAL SKILLS", "PERSONAL SKILLS", "EXPERIENCE", "PROJECTS", "EDUCATION", "CERTIFICATIONS"]);
+const HEADINGS = new Set([
+  "PROFESSIONAL SUMMARY",
+  "SUMMARY",
+  "SKILLS",
+  "TECHNICAL SKILLS",
+  "PERSONAL SKILLS",
+  "EXPERIENCE",
+  "PROJECTS",
+  "PROJECTS & ACHIEVEMENTS",
+  "ACHIEVEMENTS & COURSEWORK",
+  "EDUCATION",
+  "CERTIFICATIONS",
+  "EDUCATION & CERTIFICATIONS",
+  "ADDITIONAL INFORMATION",
+]);
+
+const BULLET = /^\s*[-•*●▪◦]\s+(.+)$/;
 
 export const GET = methodNotAllowed;
 export const PUT = methodNotAllowed;
@@ -22,11 +38,20 @@ export async function POST(request: NextRequest) {
 
       const children = text.split("\n").map((line) => {
         const clean = line.trimEnd();
-        const upper = clean.trim().toUpperCase();
+        const trimmed = clean.trim();
+        const upper = trimmed.toUpperCase();
         if (HEADINGS.has(upper)) {
           return new Paragraph({ text: upper, heading: HeadingLevel.HEADING_2, spacing: { before: 220, after: 120 } });
         }
-        if (!clean.trim()) return new Paragraph({ text: "", spacing: { after: 60 } });
+        if (!trimmed) return new Paragraph({ text: "", spacing: { after: 60 } });
+        const bullet = BULLET.exec(trimmed);
+        if (bullet) {
+          return new Paragraph({
+            text: (bullet[1] ?? "").trim(),
+            bullet: { level: 0 },
+            spacing: { after: 80 },
+          });
+        }
         return new Paragraph({ text: clean, spacing: { after: 100 } });
       });
 

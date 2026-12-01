@@ -1,4 +1,4 @@
-import { normalizeForMatch } from "./normalize";
+import { normalizeForMatch } from "./normalize.ts";
 
 /**
  * Canonical skill groups. Aliases are compared after normalizeForMatch(), so

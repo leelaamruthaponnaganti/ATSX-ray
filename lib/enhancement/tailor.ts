@@ -6,8 +6,7 @@ import {
   type ResumeSection,
   type ResumeSectionName,
 } from "../analysis/sections";
-import { ACTION_VERB_STARTERS } from "../constants";
-import { normalizeForMatch } from "../text/normalize";
+import { escapeRegExp, normalizeForMatch } from "../text/normalize";
 import {
   aliasesFor,
   canonicalFor,
@@ -17,6 +16,14 @@ import {
   isJunkSkillTerm,
 } from "../text/synonyms";
 import type { EnhanceRequest, ExperienceLevel } from "../types";
+import {
+  applyWeakReplacements,
+  chooseVerb,
+  isStrongBulletStarter,
+  polishBullet,
+} from "./bulletStyle";
+import { parseStructuredResume, type ResumeSkillGroup } from "./resumeStructure";
+import { DEFAULT_RESUME_TEMPLATE, renderStructuredResume } from "./resumeTemplates";
 
 export interface TailorOutput {
   enhancedText: string;
@@ -27,25 +34,35 @@ export interface TailorOutput {
 const BULLET_PREFIX = /^\s*(?:[-•*●▪◦]|\d+[.)])\s+(.+)$/;
 const VAGUE_TOOL_PATTERN =
   /\b(?:using|with)\s+(?:these|the|various|multiple)\s+(?:tools|technologies|tech stack|frameworks|libraries)\b/gi;
-
-const WEAK_REPLACEMENTS: [RegExp, string][] = [
-  [/\bresponsible for\b/gi, "delivered"],
-  [/\bworked on\b/gi, "contributed to"],
-  [/\bhelped with\b/gi, "supported"],
-  [/\bhelping with\b/gi, "supporting"],
-  [/\bassisted with\b/gi, "supported"],
-  [/\bassisted in\b/gi, "supported"],
-  [/\bparticipated in\b/gi, "contributed to"],
-  [/\binvolved in\b/gi, "contributed to"],
-  [/\bhelped to\b/gi, "improved"],
-  [/\bduties included\b/gi, "owned"],
-  [/\btasked with\b/gi, "owned"],
-];
-
-const ACCEPTED_VERBS = new Set([
-  ...ACTION_VERB_STARTERS.map((verb) => verb.toLowerCase()),
-  "contributed",
-  "supporting",
+const SUPPORT_SKILL_KEYS = new Set([
+  "customer service",
+  "it support",
+  "ticketing",
+  "crm",
+  "email support",
+  "live chat support",
+  "escalation management",
+  "sla management",
+  "client handling",
+]);
+const TOOL_SKILL_KEYS = new Set([
+  "git",
+  "devops",
+  "excel",
+  "jira",
+  "ci/cd",
+  "docker",
+  "kubernetes",
+  "aws",
+  "azure",
+  "gcp",
+  "monitoring",
+  "postman",
+  "microsoft office",
+  "cloud computing",
+  "linux",
+  "shell scripting",
+  "networking",
 ]);
 
 function unique(values: string[]): string[] {
@@ -60,11 +77,6 @@ function unique(values: string[]): string[] {
     result.push(clean);
   }
   return result;
-}
-
-function sentenceCase(value: string): string {
-  const clean = value.trim();
-  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : clean;
 }
 
 function levelPhrase(level: ExperienceLevel): string {
@@ -110,18 +122,6 @@ function headerDetails(resumeText: string, firstHeadingLine: number): string[] {
     .filter(Boolean);
 }
 
-function chooseVerb(text: string): string {
-  const lower = text.toLowerCase();
-  if (/application|website|web app|platform|system/.test(lower)) return "Engineered";
-  if (/improv|optimi|reduc|increas|lift|speed|performance|latency/.test(lower)) return "Optimized";
-  if (/test|quality|bug|defect|coverage/.test(lower)) return "Implemented";
-  if (/design|ui|layout|accessib|component/.test(lower)) return "Designed";
-  if (/mentor|led|lead|team|stakeholder|coordinat/.test(lower)) return "Led";
-  if (/maintain|support|fix|triage|troubleshoot|ticket|incident/.test(lower)) return "Resolved";
-  if (/build|develop|creat|implement|deploy/.test(lower)) return "Built";
-  return "Delivered";
-}
-
 function skillPhrase(key: string): string {
   switch (key) {
     case "git":
@@ -147,6 +147,10 @@ function joinWithAnd(values: string[]): string {
   if (values.length <= 1) return values[0] ?? "";
   if (values.length === 2) return `${values[0]} and ${values[1]}`;
   return `${values.slice(0, -1).join(", ")} and ${values[values.length - 1]}`;
+}
+
+function articleFor(value: string): string {
+  return /^[aeiou]/i.test(value.trim()) ? "an" : "a";
 }
 
 function relevantBulletSkills(text: string, skillKeys: string[]): string[] {
@@ -176,15 +180,12 @@ function rewriteBullet(
   originalNormalized: string,
   added: Set<string>,
 ): string {
-  let clean = raw.trim();
-  for (const [pattern, replacement] of WEAK_REPLACEMENTS) clean = clean.replace(pattern, replacement);
-  clean = clean.replace(/\brealtime\b/gi, "real-time");
+  let clean = applyWeakReplacements(raw.trim());
   if (/real-time application\b/i.test(clean) && skillKeys.includes("web applications")) {
     clean = clean.replace(/real-time application\b/i, "real-time web application");
   }
 
-  const firstWord = clean.split(/\s+/)[0]?.toLowerCase().replace(/[^a-z]/g, "") ?? "";
-  if (!ACCEPTED_VERBS.has(firstWord)) {
+  if (!isStrongBulletStarter(clean)) {
     clean = `${chooseVerb(clean)} ${clean}`;
   } else if (/^developed\b/i.test(clean) && /application|app\b|website|system/.test(clean.toLowerCase())) {
     clean = clean.replace(/^developed\b/i, "Engineered");
@@ -202,8 +203,7 @@ function rewriteBullet(
     for (const key of selected) markIfNew(key, originalNormalized, added);
   }
 
-  clean = sentenceCase(clean).replace(/[.;,]+$/, "");
-  return `${clean}.`;
+  return polishBullet(clean);
 }
 
 function rewriteSectionBody(
@@ -228,13 +228,35 @@ function rewriteSectionBody(
   return { text: lines.join("\n"), bulletCount };
 }
 
-function skillsLineFrom(
+function skillKeyFor(value: string): string {
+  const direct = canonicalFor(value);
+  if (direct) return direct;
+  const lower = normalizeForMatch(value);
+  if (/git|github|version control/.test(lower)) return "git";
+  if (/devops/.test(lower)) return "devops";
+  if (/real.time application|realtime application/.test(lower)) return "real-time applications";
+  if (/web application|web app/.test(lower)) return "web applications";
+  if (/customer|incident|ticket|service desk|help desk/.test(lower)) return "customer service";
+  if (/excel|spreadsheet/.test(lower)) return "excel";
+  return lower;
+}
+
+function skillGroupLabel(value: string, preserveAllOriginal: boolean): string {
+  const key = skillKeyFor(value);
+  if (preserveAllOriginal && !isGenuineSkillTerm(value)) return "Personal";
+  if (categoryFor(key) === "soft") return "Personal";
+  if (SUPPORT_SKILL_KEYS.has(key) || /customer|incident|ticket|support|chat/i.test(value)) return "Customer Support";
+  if (TOOL_SKILL_KEYS.has(key)) return "Tools";
+  return "Technical";
+}
+
+function skillGroupsFrom(
   sectionBody: string,
   skillKeys: string[],
   originalNormalized: string,
   added: Set<string>,
   preserveAllOriginal: boolean,
-): string {
+): ResumeSkillGroup[] {
   const parts = sectionBody
     .split(/\n/)
     .map((line) => line.replace(/^[A-Za-z &]+:\s*/, "").trim())
@@ -256,20 +278,87 @@ function skillsLineFrom(
     markIfNew(key, originalNormalized, added);
   }
 
-  return unique(accepted).slice(0, 24).join(", ");
+  const groups: ResumeSkillGroup[] = [];
+  for (const item of unique(accepted).slice(0, 24)) {
+    const label = skillGroupLabel(item, preserveAllOriginal);
+    let group = groups.find((candidate) => candidate.label === label);
+    if (!group) {
+      group = { label, items: [] };
+      groups.push(group);
+    }
+    if (group.items.length < 8 && !group.items.some((value) => normalizeForMatch(value) === normalizeForMatch(item))) {
+      group.items.push(item);
+    }
+  }
+  return groups;
 }
 
-function focusFrom(sections: ResumeSection[], targetRole: string): string {
+function skillGroupsText(groups: ResumeSkillGroup[]): string {
+  return groups
+    .map((group) => (group.items.length > 0 ? `${group.label}: ${group.items.join(", ")}` : ""))
+    .filter(Boolean)
+    .join("\n");
+}
+
+function cleanFocusLine(value: string): string {
+  return value
+    .replace(/^[-•*●▪◦\d.)\s]+/, "")
+    .replace(
+      /^(?:responsible for|worked on|helped with|helping with|assisted with|assisted in|participated in|involved in)\s+/i,
+      "",
+    )
+    .replace(/[.]$/, "")
+    .slice(0, 120);
+}
+
+function focusFrom(sections: ResumeSection[]): string {
   const preferredNames: ResumeSectionName[] = ["experience", "achievements", "hackathons", "coursework", "projects", "summary", "other"];
   for (const name of preferredNames) {
     const body = sectionText(sections, [name]);
-    const line = body
+    const lines = body
       .split(/\n/)
-      .map((value) => value.trim().replace(/^[-•*●▪◦\d.)\s]+/, ""))
-      .find((value) => value.length > 18 && value.length < 180 && !/[\w.+-]+@/.test(value) && !/^\+?\d[\d\s().-]+$/.test(value));
-    if (line) return line.replace(/[.]$/, "");
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const line =
+      lines.find((value) => BULLET_PREFIX.test(value) && value.length > 18 && value.length < 180) ??
+      lines.find((value) => value.length > 18 && value.length < 180 && !/[\w.+-]+@/.test(value));
+    if (line) return cleanFocusLine(line);
   }
-  return `${targetRole} responsibilities and domain knowledge`;
+  return "";
+}
+
+export function mentionsCompany(text: string, company: string): boolean {
+  const normalizedCompany = normalizeForMatch(company);
+  if (!normalizedCompany) return false;
+  const normalizedText = normalizeForMatch(text);
+  if (normalizedText.includes(normalizedCompany)) return true;
+
+  const domain = company.toLowerCase().match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/)?.[0];
+  return Boolean(domain && normalizedText.includes(normalizeForMatch(domain)));
+}
+
+export function stripCompanyMentions(text: string, company: string): string {
+  let clean = text;
+  const candidates = [company.trim(), company.toLowerCase().match(/[a-z0-9-]+(?:\.[a-z0-9-]+)+/)?.[0] ?? ""];
+  for (const candidate of unique(candidates)) {
+    if (!candidate) continue;
+    const escaped = escapeRegExp(candidate).replace(/\s+/g, "\\s+");
+    clean = clean.replace(new RegExp(`\\b${escaped}\\b`, "gi"), "");
+  }
+  return clean
+    .replace(/\s*'s\b/gi, "")
+    .replace(/\b(?:at|for|with)\s+(?:the\s+)?$/i, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([.,;])/g, "$1")
+    .trim();
+}
+
+function roleTypeFrom(input: EnhanceRequest): string {
+  let role = input.targetRole.trim();
+  const company = input.targetCompany.trim();
+  if (company) role = stripCompanyMentions(role, company);
+  role = role.replace(/\s+(?:at|for|with)\s+.+$/i, "").replace(/^[,\s-]+|[,\s-]+$/g, "");
+  return role || input.targetRole.trim();
 }
 
 function buildSummary(
@@ -277,17 +366,23 @@ function buildSummary(
   input: EnhanceRequest,
   skillKeys: string[],
   originalNormalized: string,
-  added: Set<string>,
 ): string {
-  const focus = focusFrom(sections, input.targetRole);
-  const topSkills = skillKeys.slice(0, 4).map(skillPhrase);
-  for (const key of skillKeys.slice(0, 4)) markIfNew(key, originalNormalized, added);
-  const skillText = topSkills.length > 0 ? ` Key strengths: ${topSkills.join(", ")}.` : "";
-  return `${input.targetRole} candidate with ${levelPhrase(input.experienceLevel)} and a background in ${focus}. Tailored for ${input.targetCompany}'s ${input.targetRole} opportunity without claiming employment not present in your resume.${skillText}`;
-}
+  const roleType = roleTypeFrom(input);
+  const demonstrated = skillKeys
+    .filter((key) => containsSkill(originalNormalized, key))
+    .slice(0, 4)
+    .map(skillPhrase);
 
-function headingLabel(section: ResumeSection): string {
-  return (section.heading || section.name).replace(/\b\w/g, (letter) => letter.toUpperCase()).toUpperCase();
+  const profile = demonstrated.length > 0
+    ? `hands-on strengths in ${joinWithAnd(demonstrated)}`
+    : (() => {
+        const focus = focusFrom(sections);
+        return focus ? `a practical background centred on ${focus.charAt(0).toLowerCase()}${focus.slice(1)}` : "a practical, role-relevant background";
+      })();
+
+  const goalRole = roleType.replace(/\s+/g, " ");
+  const summary = `${roleType} candidate with ${levelPhrase(input.experienceLevel)} and ${profile}. Career goal: to apply these strengths in ${articleFor(goalRole)} ${goalRole} role and deliver measurable, high-quality outcomes.`;
+  return stripCompanyMentions(summary, input.targetCompany);
 }
 
 /** Deterministic, truthful resume rewriting that preserves the user's real sections. */
@@ -300,21 +395,12 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
   const added = new Set<string>();
   const changes: string[] = [];
 
-  const summary = buildSummary(sections, input, skillKeys, originalNormalized, added);
-  const technicalSkills = skillsLineFrom(
-    sectionText(sections, ["skills"]),
-    skillKeys,
-    originalNormalized,
-    added,
-    false,
-  );
-  const personalSkills = skillsLineFrom(
-    sectionText(sections, ["personalSkills"]),
-    skillKeys,
-    originalNormalized,
-    added,
-    true,
-  );
+  const summary = buildSummary(sections, input, skillKeys, originalNormalized);
+  const skills = [
+    ...skillGroupsFrom(sectionText(sections, ["skills"]), skillKeys, originalNormalized, added, false),
+    ...skillGroupsFrom(sectionText(sections, ["personalSkills"]), skillKeys, originalNormalized, added, true),
+  ];
+  const skillsText = skillGroupsText(skills);
 
   const blocks: string[] = [];
   if (headerLines.length > 0) blocks.push(headerLines.join("\n"));
@@ -322,8 +408,7 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
   let bulletCount = 0;
   let preservedSectionCount = 0;
   let summaryAdded = false;
-  let technicalAdded = false;
-  let personalAdded = false;
+  let skillsAdded = false;
 
   const pushSummary = () => {
     if (summaryAdded) return;
@@ -331,16 +416,10 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
     summaryAdded = true;
     preservedSectionCount += 1;
   };
-  const pushTechnical = () => {
-    if (technicalAdded || !technicalSkills) return;
-    blocks.push(`TECHNICAL SKILLS\n${technicalSkills}`);
-    technicalAdded = true;
-    preservedSectionCount += 1;
-  };
-  const pushPersonal = () => {
-    if (personalAdded || !personalSkills) return;
-    blocks.push(`PERSONAL SKILLS\n${personalSkills}`);
-    personalAdded = true;
+  const pushSkills = () => {
+    if (skillsAdded || !skillsText) return;
+    blocks.push(`SKILLS\n${skillsText}`);
+    skillsAdded = true;
     preservedSectionCount += 1;
   };
 
@@ -349,12 +428,8 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
       pushSummary();
       continue;
     }
-    if (section.name === "skills") {
-      pushTechnical();
-      continue;
-    }
-    if (section.name === "personalSkills") {
-      pushPersonal();
+    if (section.name === "skills" || section.name === "personalSkills") {
+      pushSkills();
       continue;
     }
 
@@ -376,10 +451,11 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
   }
 
   pushSummary();
-  pushTechnical();
-  pushPersonal();
+  pushSkills();
 
-  const enhancedText = blocks.join("\n\n").replace(/\n{3,}/g, "\n\n").trim();
+  const structured = parseStructuredResume(blocks.join("\n\n").replace(/\n{3,}/g, "\n\n").trim());
+  structured.summary = summary;
+  const enhancedText = renderStructuredResume(structured, DEFAULT_RESUME_TEMPLATE);
   const normalizedEnhanced = normalizeForMatch(enhancedText);
   const keywordsWoven = [...added]
     .map(displayLabel)
@@ -390,32 +466,92 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
   if (keywordsWoven.length > 0) {
     changes.push(`Added ${keywordsWoven.length} genuine JD skill${keywordsWoven.length === 1 ? "" : "s"}: ${keywordsWoven.join(", ")}.`);
   }
-  changes.push("Removed vague tool references and generic filler from the skills sections.");
+  changes.push("Reformatted into ATS-friendly sections with concise skill groups and clean action-verb bullets.");
 
   return { enhancedText, changes, keywordsWoven };
 }
 
-/** Validate optional LLM output against the same truthfulness rules. */
-export function isValidTailoredText(text: string, sourceText: string): boolean {
+function headingLabel(section: ResumeSection): string {
+  return (section.heading || section.name).replace(/\b\w/g, (letter) => letter.toUpperCase()).toUpperCase();
+}
+
+function summaryBlock(text: string): string {
+  const match =
+    /^(?:PROFESSIONAL SUMMARY|SUMMARY)\s*\n([\s\S]*?)(?:\n[A-Z][A-Z &/-]{2,60}(?:\n|$)|$)/im.exec(text);
+  return match?.[1]?.trim() ?? "";
+}
+
+/** Validate optional LLM output against the same truthfulness and formatting rules. */
+export function isValidTailoredText(text: string, sourceText: string, targetCompany = ""): boolean {
   if (text.length < 160) return false;
   if (/\[quantify|\[add |\[insert|\bxx\b/i.test(text)) return false;
 
-  const normalizedSource = normalizeForMatch(sourceText);
-  const sourceHas = (name: string) =>
-    new RegExp(`^${name.replace(/\s+/g, "\\s+")}\\s*$`, "im").test(sourceText);
-  const outputHas = (name: string) =>
-    new RegExp(`^${name.replace(/\s+/g, "\\s+")}\\s*$`, "im").test(text);
+  const summary = summaryBlock(text);
+  if (!summary || summary.length > 520) return false;
+  if (targetCompany && mentionsCompany(summary, targetCompany)) return false;
+  if (summary.split(/[.!?]+(?:\s|$)/).filter((sentence) => sentence.trim()).length > 3) return false;
 
-  if (outputHas("EXPERIENCE") && !sourceHas("EXPERIENCE")) return false;
-  if (outputHas("PROJECTS") && !sourceHas("PROJECTS")) return false;
+  const normalizedSource = normalizeForMatch(sourceText);
+  const hasAnyHeading = (value: string, headings: string[]) =>
+    headings.some((heading) =>
+      new RegExp(`^${heading.replace(/\s+/g, "\\s+")}\\s*$`, "im").test(value),
+    );
+  const experienceHeadings = [
+    "EXPERIENCE",
+    "WORK EXPERIENCE",
+    "PROFESSIONAL EXPERIENCE",
+    "RELEVANT EXPERIENCE",
+    "EMPLOYMENT HISTORY",
+    "WORK HISTORY",
+  ];
+  const projectHeadings = [
+    "PROJECTS",
+    "PROJECTS & ACHIEVEMENTS",
+    "ACHIEVEMENTS",
+    "ACHIEVEMENTS & COURSEWORK",
+    "HACKATHONS",
+    "COURSEWORK",
+    "PRACTICAL EXPERIENCE",
+  ];
+  const skillHeadings = [
+    "SKILLS",
+    "TECHNICAL SKILLS",
+    "PERSONAL SKILLS",
+    "SKILL SET",
+    "TECHNOLOGIES",
+    "COMPETENCIES",
+  ];
+
+  if (hasAnyHeading(text, experienceHeadings) && !hasAnyHeading(sourceText, experienceHeadings)) return false;
+  if (hasAnyHeading(text, projectHeadings) && !hasAnyHeading(sourceText, projectHeadings)) return false;
+  if (hasAnyHeading(text, skillHeadings) && !hasAnyHeading(sourceText, skillHeadings)) return false;
 
   const upper = text.toUpperCase();
-  const knownHeadings = ["SUMMARY", "TECHNICAL SKILLS", "PERSONAL SKILLS", "EDUCATION", "CERTIFICATIONS", "ACHIEVEMENTS", "HACKATHONS", "COURSEWORK", "EXPERIENCE", "PROJECTS"];
+  const knownHeadings = [
+    "SUMMARY",
+    "PROFESSIONAL SUMMARY",
+    "TECHNICAL SKILLS",
+    "SKILLS",
+    "PERSONAL SKILLS",
+    "EDUCATION",
+    "EDUCATION & CERTIFICATIONS",
+    "CERTIFICATIONS",
+    "ACHIEVEMENTS",
+    "ACHIEVEMENTS & COURSEWORK",
+    "HACKATHONS",
+    "COURSEWORK",
+    "EXPERIENCE",
+    "PROJECTS",
+    "PROJECTS & ACHIEVEMENTS",
+  ];
   if (!knownHeadings.some((heading) => new RegExp(`^${heading}\\s*$`, "m").test(upper))) return false;
 
-  const skillsBlock = /TECHNICAL SKILLS\s*\n([\s\S]*?)(?:\n[A-Z][A-Z\s]+\n|$)/i.exec(text)?.[1] ?? "";
-  const junkInSkills = skillsBlock
-    .split(/[,;|]+/)
+  const skillsBlock =
+    /(?:^|\n)(?:TECHNICAL SKILLS|SKILLS)\s*\n([\s\S]*?)(?:\n[A-Z][A-Z &/-]{2,60}(?:\n|$)|$)/i.exec(text)?.[1] ?? "";
+  const skillLines = skillsBlock.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (skillLines.length === 0 || skillLines.some((line) => line.length > 220 || !/:/.test(line))) return false;
+  const junkInSkills = skillLines
+    .flatMap((line) => line.replace(/^[^:]+:\s*/, "").split(/[,;|]+/))
     .map((part) => part.trim())
     .some((part) => part && isJunkSkillTerm(part) && !isGenuineSkillTerm(part));
   if (junkInSkills) return false;
