@@ -11,6 +11,7 @@ import { countWords, normalizeForMatch, truncate } from "../text/normalize";
 import { aliasesFor } from "../text/synonyms";
 import { countOccurrences, tokenize } from "../text/tokenize";
 import type { BulletAnalysis, ImpactResult, KeywordSpec, StuffingFlag } from "../types";
+import { PRACTICAL_SECTIONS, splitResumeSections, type ResumeSectionName } from "./sections";
 
 const METRIC_PATTERNS = [
   /\b\d+(?:[.,]\d+)?\s*(?:%|percent)/i,
@@ -20,8 +21,12 @@ const METRIC_PATTERNS = [
   /\b\d+(?:[.,]\d+)?\s*[kmb]\b/i,
 ];
 
-const BULLET_PREFIX = /^\s*(?:[-•*●▪◦]|\d+[.)])\s+(.+)$/;
+const BULLET_PREFIX = /^\s*(?:[-•*●▪◦▸►‣–—]|\d+[.)]|\([a-zA-Z0-9]+\))\s+(.+)$/;
 const MAX_BULLETS = 40;
+const TARGET_SECTIONS: ReadonlySet<ResumeSectionName> = new Set(["experience", ...PRACTICAL_SECTIONS]);
+const ACTION_VERBS = new Set([...ACTION_VERB_STARTERS, ...STRONG_VERBS].map((verb) => verb.toLowerCase()));
+const DATE_ONLY = /^(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4}|\d{1,2}\/\d{4}|(?:19|20)\d{2})(?:\s*(?:[-–—to]+|to)\s*(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4}|\d{1,2}\/\d{4}|(?:19|20)\d{2}|present|current|now))?$/i;
+const CONTACTISH = /^(?:[\w.+-]+@[\w-]+\.[\w.]+|(?:https?:\/\/|www\.)\S+|linkedin\.com\/\S+|github\.com\/\S+|\+?\d[\d\s().-]{7,}\d)$/i;
 
 function extractMetrics(text: string): string[] {
   const metrics = new Set<string>();
@@ -31,21 +36,118 @@ function extractMetrics(text: string): string[] {
   return [...metrics];
 }
 
-function detectBullets(resumeText: string): string[] {
-  const lines = resumeText.split(/\n+/).map((line) => line.trim()).filter(Boolean);
-  const bullets: string[] = [];
-  for (const line of lines) {
+function firstWord(value: string): string {
+  return value.trim().split(/\s+/)[0]?.toLowerCase().replace(/[^a-z]/g, "") ?? "";
+}
+
+function wordCountOf(value: string): number {
+  return value.trim().split(/\s+/).filter(Boolean).length;
+}
+
+function startsWithWeakPhrase(value: string): boolean {
+  const lower = value.toLowerCase().trim();
+  return WEAK_PHRASES.some((phrase) => lower.startsWith(phrase));
+}
+
+function isActionLed(value: string): boolean {
+  return ACTION_VERBS.has(firstWord(value)) || startsWithWeakPhrase(value);
+}
+
+function looksLikeMetadata(value: string): boolean {
+  const clean = value.trim();
+  if (!clean) return true;
+  if (CONTACTISH.test(clean)) return true;
+  if (DATE_ONLY.test(clean.replace(/[()]/g, "").trim())) return true;
+  if (/^(?:19|20)\d{2}\s*[-–—]\s*(?:present|current|now|(?:19|20)\d{2})$/i.test(clean)) return true;
+  // Short title/date/location context lines (e.g. "Role — Company, City" or "2022 - Present") are not bullets.
+  const words = wordCountOf(clean);
+  const hasMetric = extractMetrics(clean).length > 0;
+  if (words <= 8 && !hasMetric && !/[.!?]/.test(clean) && /\b(?:19|20)\d{2}\b|present|current/i.test(clean)) return true;
+  if (words <= 3 && !hasMetric) return true;
+  return false;
+}
+
+function isPlausibleBullet(text: string, fromTargetSection: boolean): boolean {
+  const clean = text.trim();
+  if (clean.length < 25 || clean.length > 420) return false;
+  if (looksLikeMetadata(clean)) return false;
+  if (/^[A-Z][A-Z\s&/()-]{2,60}$/.test(clean)) return false; // ALL-CAPS heading remnant
+
+  const words = wordCountOf(clean);
+  if (words < 4) return false;
+  const hasMetric = extractMetrics(clean).length > 0;
+  const actionLed = isActionLed(clean);
+
+  // Explicitly markerless lines inside Experience/Projects are common when PDF/DOCX strips bullets.
+  if (fromTargetSection) {
+    if (actionLed) return words >= 4;
+    if (hasMetric && words >= 5) return true;
+    // Conservative fallback: sentence-like accomplishment with enough content.
+    return words >= 8 && /[.!?]$/.test(clean) && /\b(?:by|to|for|with|using|across|into|from)\b/i.test(clean);
+  }
+
+  // Outside target sections, keep the old conservative behavior: action-verb-led lines only.
+  return actionLed && clean.length >= 30 && clean.length <= 320;
+}
+
+function splitMergedLine(line: string): string[] {
+  const clean = line.trim();
+  if (clean.length <= 220) return [clean];
+
+  // Only split when a clear sentence boundary is followed by a new action-led clause.
+  // This preserves facts while recovering merged bullets from PDF/DOCX text extraction.
+  const parts = clean
+    .split(/(?<=[.!?])\s+(?=(?:[A-Z][a-z]+|[A-Z]{2,})\b)/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (parts.length <= 1) return [clean];
+
+  const bulletLikeParts = parts.filter((part) => isActionLed(part) || extractMetrics(part).length > 0);
+  return bulletLikeParts.length >= 2 ? parts : [clean];
+}
+
+function collectFromLines(lines: string[], fromTargetSection: boolean, out: string[], seen: Set<string>): void {
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || out.length >= MAX_BULLETS) continue;
+
     const prefixed = BULLET_PREFIX.exec(line);
-    if (prefixed) {
-      bullets.push(prefixed[1].trim());
-      continue;
+    const candidates = prefixed ? [prefixed[1].trim()] : splitMergedLine(line);
+
+    for (const candidate of candidates) {
+      const clean = candidate.replace(/^[-•*●▪◦▸►‣–—]\s+/, "").trim();
+      if (!clean) continue;
+      const prefixedCandidate = Boolean(prefixed);
+      if (!prefixedCandidate && !isPlausibleBullet(clean, fromTargetSection)) continue;
+      if (prefixedCandidate && (clean.length < 10 || looksLikeMetadata(clean))) continue;
+
+      const key = normalizeForMatch(clean).replace(/\s+/g, " ");
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+      if (out.length >= MAX_BULLETS) return;
     }
-    const firstWord = line.split(/\s+/)[0]?.toLowerCase().replace(/[^a-z]/g, "");
-    if (line.length >= 30 && line.length <= 320 && ACTION_VERB_STARTERS.includes(firstWord)) {
-      bullets.push(line);
-    }
+  }
+}
+
+function detectBullets(resumeText: string): string[] {
+  const bullets: string[] = [];
+  const seen = new Set<string>();
+  const sections = splitResumeSections(resumeText);
+
+  // Prefer real Experience/Work History/Internships and Projects/Practical sections.
+  for (const section of sections) {
+    if (!TARGET_SECTIONS.has(section.name)) continue;
+    collectFromLines(section.text.split(/\n+/), true, bullets, seen);
     if (bullets.length >= MAX_BULLETS) break;
   }
+
+  // Fallback for resumes with missing/odd headings: keep legacy-style scan so we don't regress.
+  if (bullets.length === 0) {
+    collectFromLines(resumeText.split(/\n+/), false, bullets, seen);
+  }
+
   return bullets.slice(0, MAX_BULLETS);
 }
 

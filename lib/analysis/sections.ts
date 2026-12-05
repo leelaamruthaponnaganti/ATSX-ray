@@ -39,7 +39,7 @@ const HEADINGS: { name: ResumeSectionName; pattern: RegExp }[] = [
   },
   {
     name: "experience",
-    pattern: /^(?:(?:professional|work|relevant|employment)\s+)?(?:experience|employment history|work history)\b/i,
+    pattern: /^(?:(?:professional|work|relevant|employment|intern(?:ship)?)\s+)?(?:experience|employment history|work history|internship|internships)\b/i,
   },
   { name: "projects", pattern: /^(?:personal\s+|selected\s+|academic\s+)?projects?\b/i },
   { name: "achievements", pattern: /^(?:key\s+|notable\s+)?achievements?\b/i },
