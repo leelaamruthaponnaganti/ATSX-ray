@@ -23,7 +23,7 @@ const METRIC_PATTERNS = [
 
 const BULLET_PREFIX = /^\s*(?:[-•*●▪◦▸►‣–—]|\d+[.)]|\([a-zA-Z0-9]+\))\s+(.+)$/;
 const MAX_BULLETS = 40;
-const TARGET_SECTIONS: ReadonlySet<ResumeSectionName> = new Set(["experience", ...PRACTICAL_SECTIONS]);
+const TARGET_SECTIONS: ReadonlySet<ResumeSectionName> = new Set(["experience", "certifications", ...PRACTICAL_SECTIONS]);
 const ACTION_VERBS = new Set([...ACTION_VERB_STARTERS, ...STRONG_VERBS].map((verb) => verb.toLowerCase()));
 const DATE_ONLY = /^(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4}|\d{1,2}\/\d{4}|(?:19|20)\d{2})(?:\s*(?:[-–—to]+|to)\s*(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{4}|\d{1,2}\/\d{4}|(?:19|20)\d{2}|present|current|now))?$/i;
 const CONTACTISH = /^(?:[\w.+-]+@[\w-]+\.[\w.]+|(?:https?:\/\/|www\.)\S+|linkedin\.com\/\S+|github\.com\/\S+|\+?\d[\d\s().-]{7,}\d)$/i;

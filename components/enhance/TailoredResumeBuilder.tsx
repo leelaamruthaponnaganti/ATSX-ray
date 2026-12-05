@@ -1,7 +1,7 @@
-"use client";
+﻿"use client";
 
-import { useMemo, useState } from "react";
-import { AlertCircle, CheckCircle2, Copy, Download, FileText, Loader2, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, ChevronDown, Copy, Download, FileText, Loader2, Sparkles } from "lucide-react";
 import { TailoredResumePreview } from "@/components/enhance/TailoredResumePreview";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
@@ -13,7 +13,9 @@ import { parseStructuredResume } from "@/lib/enhancement/resumeStructure";
 import {
   DEFAULT_RESUME_TEMPLATE,
   RESUME_TEMPLATES,
+  buildResumeFileName,
   renderStructuredResume,
+  renderStructuredResumeMarkdown,
   type ResumeTemplateId,
 } from "@/lib/enhancement/resumeTemplates";
 import type { AnalysisResult, EnhanceResponse, ExperienceLevel } from "@/lib/types";
@@ -27,10 +29,6 @@ function inferLevel(text: string): ExperienceLevel {
   return "3+ Years";
 }
 
-function slug(value: string): string {
-  return value.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "tailored-resume";
-}
-
 function triggerDownload(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -41,6 +39,8 @@ function triggerDownload(blob: Blob, fileName: string) {
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+type ExportFormat = "docx" | "pdf" | "txt" | "md";
 
 interface Props {
   result: AnalysisResult;
@@ -56,14 +56,32 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
   const [viewMode, setViewMode] = useState<"preview" | "edit">("preview");
   const [response, setResponse] = useState<EnhanceResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const [exporting, setExporting] = useState<"docx" | "txt" | null>(null);
+  const [exporting, setExporting] = useState<ExportFormat | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const exportRef = useRef<HTMLDivElement | null>(null);
 
   const structured = useMemo(() => parseStructuredResume(sourceText), [sourceText]);
   const renderedText = sourceText ? renderStructuredResume(structured, templateId) : "";
+  const markdownText = sourceText ? renderStructuredResumeMarkdown(structured, templateId) : "";
   const activeTemplate = RESUME_TEMPLATES.find((template) => template.id === templateId) ?? RESUME_TEMPLATES[0];
-  const fileName = `${slug(targetRole || "target-role")}-${slug(targetCompany || "company")}-${templateId}-tailored-resume`;
+  const fileName = buildResumeFileName(targetRole, targetCompany, templateId);
+
+  useEffect(() => {
+    function onPointerDown(event: MouseEvent) {
+      if (!exportRef.current?.contains(event.target as Node)) setExportOpen(false);
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setExportOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
 
   async function generate() {
     setError(null);
@@ -112,27 +130,30 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
     window.setTimeout(() => setCopied(false), 1600);
   }
 
-  function downloadTxt() {
+  async function exportAs(format: ExportFormat) {
     if (!renderedText) return;
-    setExporting("txt");
-    triggerDownload(new Blob([renderedText], { type: "text/plain;charset=utf-8" }), `${fileName}.txt`);
-    window.setTimeout(() => setExporting(null), 400);
-  }
-
-  async function downloadDocx() {
-    if (!renderedText) return;
-    setExporting("docx");
+    setExportOpen(false);
     setError(null);
+    setExporting(format);
     try {
-      const res = await fetch("/api/export-docx", {
+      if (format === "txt") {
+        triggerDownload(new Blob([renderedText], { type: "text/plain;charset=utf-8" }), `${fileName}.txt`);
+        return;
+      }
+      if (format === "md") {
+        triggerDownload(new Blob([markdownText], { type: "text/markdown;charset=utf-8" }), `${fileName}.md`);
+        return;
+      }
+      const endpoint = format === "pdf" ? "/api/export-pdf" : "/api/export-docx";
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: renderedText, fileName }),
+        body: JSON.stringify({ document: structured, templateId, fileName, text: renderedText }),
       });
       const blob = await readBlobResponse(res);
-      triggerDownload(blob, `${fileName}.docx`);
+      triggerDownload(blob, `${fileName}.${format}`);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "DOCX export failed.");
+      setError(caught instanceof Error ? caught.message : "Export failed.");
     } finally {
       setExporting(null);
     }
@@ -190,7 +211,7 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
           className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-indigo-500/20 transition enabled:hover:bg-indigo-500 disabled:cursor-not-allowed disabled:bg-slate-300"
         >
           {loading ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
-          {loading ? "Building tailored resume…" : renderedText ? "Regenerate Tailored Resume" : "Generate Tailored Resume"}
+          {loading ? "Building tailored resume..." : renderedText ? "Regenerate Tailored Resume" : "Generate Tailored Resume"}
         </button>
         <span className="text-[11px] text-slate-500">Works offline. Uses Gemini/OpenAI automatically when a key is configured.</span>
       </div>
@@ -296,23 +317,37 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
                 >
                   {copied ? <CheckCircle2 size={13} className="text-emerald-600" /> : <Copy size={13} />} {copied ? "Copied" : "Copy"}
                 </button>
-                <button
-                  type="button"
-                  onClick={downloadTxt}
-                  disabled={exporting !== null}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-indigo-200 hover:text-indigo-600 disabled:opacity-50"
-                >
-                  <Download size={13} /> Download .txt
-                </button>
-                <button
-                  type="button"
-                  onClick={downloadDocx}
-                  disabled={exporting !== null}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-500 disabled:opacity-50"
-                >
-                  {exporting === "docx" ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
-                  Download .docx
-                </button>
+
+                <div className="relative" ref={exportRef}>
+                  <button
+                    type="button"
+                    onClick={() => setExportOpen((open) => !open)}
+                    disabled={exporting !== null}
+                    aria-haspopup="menu"
+                    aria-expanded={exportOpen}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    {exporting ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                    {exporting ? `Exporting ${exporting.toUpperCase()}...` : "Download / Export"}
+                    <ChevronDown size={13} className={`transition ${exportOpen ? "rotate-180" : ""}`} />
+                  </button>
+                  {exportOpen ? (
+                    <div role="menu" className="absolute right-0 z-20 mt-2 w-56 overflow-hidden rounded-xl border border-line bg-white p-1 shadow-xl">
+                      <button type="button" role="menuitem" onClick={() => void exportAs("docx")} className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700">
+                        <span>Word Document</span><span className="text-[10px] font-bold text-slate-400">.docx</span>
+                      </button>
+                      <button type="button" role="menuitem" onClick={() => void exportAs("pdf")} className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700">
+                        <span>PDF Document</span><span className="text-[10px] font-bold text-slate-400">.pdf</span>
+                      </button>
+                      <button type="button" role="menuitem" onClick={() => void exportAs("txt")} className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700">
+                        <span>Plain Text</span><span className="text-[10px] font-bold text-slate-400">.txt</span>
+                      </button>
+                      <button type="button" role="menuitem" onClick={() => void exportAs("md")} className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700">
+                        <span>Markdown</span><span className="text-[10px] font-bold text-slate-400">.md</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               </div>
             </div>
 
@@ -337,3 +372,4 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
     </Card>
   );
 }
+

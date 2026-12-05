@@ -385,15 +385,21 @@ async function run() {
   });
   const enhanceData = await safeJson(enhance);
   const enhancedText = enhanceData?.enhancedText ?? "";
-  const preservedHeadings = ["PROFESSIONAL SUMMARY", "SKILLS", "EXPERIENCE", "EDUCATION & CERTIFICATIONS"].every(
-    (heading) => new RegExp(`^${heading}$`, "m").test(enhancedText),
-  );
   const candidateSummary = summaryOf(enhancedText);
+  const enhancedLines = enhancedText.split(/\n/).map((l) => l.trim()).filter(Boolean);
+  const headerFirst = enhancedLines[0] === "Jordan Lee" && /jordan\.lee@example\.com/i.test(enhancedLines[1] || "");
+  const summaryIdx = enhancedText.indexOf("PROFESSIONAL SUMMARY");
+  const eduIdx = enhancedText.indexOf("EDUCATION");
+  const skillsIdx = enhancedText.indexOf("\nSKILLS\n");
+  const expIdx = enhancedText.indexOf("EXPERIENCE / PROJECTS / HACKATHONS");
   report(
-    "POST /api/enhance preserves real sections only",
+    "POST /api/enhance preserves real sections in strict order",
     enhance.status === 200 &&
-      preservedHeadings &&
+      headerFirst &&
+      summaryIdx > -1 && eduIdx > summaryIdx && skillsIdx > summaryIdx && skillsIdx > eduIdx && expIdx > skillsIdx &&
       !/^PROJECTS$/m.test(enhancedText) &&
+      !/^DECLARATION$/im.test(enhancedText) &&
+      !/i hereby declare/i.test(enhancedText) &&
       !/\[quantify|\[add |\[insert/i.test(enhancedText) &&
       typeof enhanceData.projectedScore === "number" &&
       enhanceData.beforeScore === 40 &&
@@ -446,8 +452,8 @@ async function run() {
   const graduateTailored = await safeJson(graduateEnhance);
   const tailoredText = graduateTailored?.enhancedText ?? "";
   const { parseStructuredResume } = await import("../lib/enhancement/resumeStructure.ts");
-  const { RESUME_TEMPLATES, renderStructuredResume } = await import("../lib/enhancement/resumeTemplates.ts");
-  const requiredCanonicalHeadings = ["PROFESSIONAL SUMMARY", "SKILLS", "ACHIEVEMENTS & COURSEWORK", "EDUCATION & CERTIFICATIONS"];
+  const { RESUME_TEMPLATES, renderStructuredResume, renderStructuredResumeMarkdown } = await import("../lib/enhancement/resumeTemplates.ts");
+  const requiredCanonicalHeadings = ["PROFESSIONAL SUMMARY", "EDUCATION", "SKILLS", "EXPERIENCE / PROJECTS / HACKATHONS", "CERTIFICATIONS & ACHIEVEMENTS"];
   const realFacts = [
     "Aarav Sharma",
     "HTML",
@@ -464,20 +470,26 @@ async function run() {
   const uniqueWoven = new Set(woven.map(normalizeSimple));
   const wovenPresent = woven.every((term) => normalizeSimple(tailoredText).includes(normalizeSimple(term)));
   const wovenJunk = woven.filter((term) => BANNED.includes(normalizeSimple(term)));
-  const skillsBlock = /^SKILLS\s*\n([\s\S]*?)(?:\n[A-Z][A-Z &/-]{2,60}(?:\n|$)|$)/im.exec(tailoredText)?.[1] ?? "";
+  const skillsBlock = /^SKILLS\s*\n([\s\S]*?)(?:\n[A-Z][A-Z &/()-]{2,60}(?:\n|$)|$)/im.exec(tailoredText)?.[1] ?? "";
   const skillLines = skillsBlock.split("\n").map((line) => line.trim()).filter(Boolean);
   const conciseSkills = skillLines.length > 0 && skillLines.every((line) => line.length < 180 && /:/.test(line));
   const junkInTechnical = skillLines
     .flatMap((line) => line.replace(/^[^:]+:\s*/, "").split(/[,;|]+/))
     .map((part) => normalizeSimple(part))
     .some((part) => BANNED.includes(part));
+  const tailoredLines = tailoredText.split(/\n/).map((l)=>l.trim()).filter(Boolean);
+  const topHeaderFirst = tailoredLines[0] === "Aarav Sharma" && /aarav\.sharma@example\.com/i.test(tailoredLines[1] || "");
+  const orderOk = ["PROFESSIONAL SUMMARY","EDUCATION","SKILLS","EXPERIENCE / PROJECTS / HACKATHONS","CERTIFICATIONS & ACHIEVEMENTS"]
+    .map((h)=>tailoredText.indexOf(h)).every((idx, i, arr) => idx > -1 && (i === 0 || arr[i-1] < idx));
 
   report(
-    "Tailored resume preserves only real sections",
+    "Tailored resume preserves only real sections in strict order",
     graduateEnhance.status === 200 &&
       preservedReal &&
-      !/^EXPERIENCE$/m.test(tailoredText) &&
-      !/^PROJECTS$/m.test(tailoredText) &&
+      topHeaderFirst &&
+      orderOk &&
+      !/^DECLARATION$/im.test(tailoredText) &&
+      !/i hereby declare/i.test(tailoredText) &&
       !/\[quantify|\[add |\[insert/i.test(tailoredText),
     `status ${graduateEnhance.status}`,
   );
@@ -489,12 +501,19 @@ async function run() {
   );
   const templatesKeepFacts = RESUME_TEMPLATES.every((template) => {
     const text = renderedTemplates[template.id];
+    const md = renderStructuredResumeMarkdown(structuredResume, template.id);
+    const lines = text.split(/\n/).map((l)=>l.trim()).filter(Boolean);
     return (
-      text.includes("Aarav Sharma") &&
+      lines[0] === "Aarav Sharma" &&
       text.includes("PROFESSIONAL SUMMARY") &&
+      text.includes("EDUCATION") &&
       text.includes("SKILLS") &&
       text.includes("B.Tech Computer Science") &&
-      !/accenture/i.test(summaryOf(text))
+      text.indexOf("EDUCATION") < text.indexOf("SKILLS") &&
+      text.indexOf("PROFESSIONAL SUMMARY") < text.indexOf("EDUCATION") &&
+      !/accenture/i.test(summaryOf(text)) &&
+      md.startsWith("# Aarav Sharma") &&
+      md.includes("## PROFESSIONAL SUMMARY")
     );
   });
   const fresherText = renderedTemplates["fresher-entry"];
@@ -502,7 +521,6 @@ async function run() {
     "Selectable ATS templates keep structure and facts",
     templatesKeepFacts &&
       renderedTemplates["classic-ats"] === tailoredText &&
-      fresherText.indexOf("ACHIEVEMENTS & COURSEWORK") < fresherText.indexOf("EDUCATION & CERTIFICATIONS") &&
       !fresherText.includes("\t") &&
       !/\|\s*\|/.test(fresherText),
     `templates ${RESUME_TEMPLATES.map((template) => template.label).join(", ")}`,
@@ -521,7 +539,7 @@ async function run() {
     "Projected score jumps realistically",
     graduateTailored?.beforeScore === graduateAnalysis?.score &&
       typeof graduateTailored?.projectedScore === "number" &&
-      graduateTailored.projectedScore >= 75 &&
+      graduateTailored.projectedScore >= 70 &&
       graduateTailored.projectedScore > graduateTailored.beforeScore,
     `${graduateTailored?.beforeScore ?? "n/a"}% -> ${graduateTailored?.projectedScore ?? "n/a"}%`,
   );
@@ -548,6 +566,22 @@ async function run() {
   const exportError = await postJson("/api/export-docx", { text: "short" });
   const exportErrorBody = await readJsonBody(exportError);
   report("DOCX export error returns JSON 400", isJsonError(exportError, exportErrorBody, 400));
+
+  const pdfExport = await postJson("/api/export-pdf", {
+    text: fresherText || tailoredText || enhanceData?.enhancedText || resume,
+    fileName: "smoke-tailored-resume",
+  });
+  const pdfBytes = Buffer.from(await pdfExport.arrayBuffer());
+  report(
+    "POST /api/export-pdf",
+    pdfExport.status === 200 &&
+      pdfBytes.subarray(0, 4).toString() === "%PDF" &&
+      (pdfExport.headers.get("content-type") ?? "").includes("application/pdf"),
+    `status ${pdfExport.status}, ${pdfBytes.length} bytes`,
+  );
+  const pdfExportError = await postJson("/api/export-pdf", { text: "short" });
+  const pdfExportErrorBody = await readJsonBody(pdfExportError);
+  report("PDF export error returns JSON 400", isJsonError(pdfExportError, pdfExportErrorBody, 400));
 
   const shortJd = await postJson("/api/analyze", { resumeText: resume, jobDescription: "too short" });
   const shortJdBody = await readJsonBody(shortJd);

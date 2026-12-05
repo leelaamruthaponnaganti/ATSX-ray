@@ -1,14 +1,14 @@
-import type { ResumeDocument, ResumeEntry, ResumeSkillGroup } from "./resumeStructure.ts";
+import type { ResumeBlock, ResumeDocument, ResumeEntry, ResumeSkillGroup } from "./resumeStructure.ts";
 
 export type ResumeTemplateId = "classic-ats" | "modern-clean" | "fresher-entry";
 
 export type ResumeSectionKey =
   | "header"
   | "summary"
-  | "skills"
-  | "experience"
-  | "projects"
   | "education"
+  | "skills"
+  | "experienceProjects"
+  | "certificationsAchievements"
   | "additional";
 
 export interface ResumeTemplateDefinition {
@@ -21,12 +21,19 @@ export interface ResumeTemplateDefinition {
   maxSkillsPerGroup: number;
 }
 
+export interface ResumeRenderedSection {
+  key: ResumeSectionKey;
+  heading?: string;
+  lines: string[];
+  bulletsByLine?: Record<number, true>;
+}
+
 export const RESUME_TEMPLATES: ResumeTemplateDefinition[] = [
   {
     id: "classic-ats",
     label: "Classic ATS",
-    description: "Traditional single-column layout with full section spacing.",
-    order: ["header", "summary", "skills", "experience", "projects", "education", "additional"],
+    description: "Traditional single-column ATS layout with clear section spacing.",
+    order: ["header", "summary", "education", "skills", "experienceProjects", "certificationsAchievements", "additional"],
     compactDetails: false,
     maxBullets: 5,
     maxSkillsPerGroup: 12,
@@ -34,8 +41,8 @@ export const RESUME_TEMPLATES: ResumeTemplateDefinition[] = [
   {
     id: "modern-clean",
     label: "Modern Clean",
-    description: "Same ATS-safe structure with tighter spacing and compact role details.",
-    order: ["header", "summary", "skills", "experience", "projects", "education", "additional"],
+    description: "Same strict ATS order with tighter, modern spacing.",
+    order: ["header", "summary", "education", "skills", "experienceProjects", "certificationsAchievements", "additional"],
     compactDetails: true,
     maxBullets: 5,
     maxSkillsPerGroup: 14,
@@ -43,8 +50,8 @@ export const RESUME_TEMPLATES: ResumeTemplateDefinition[] = [
   {
     id: "fresher-entry",
     label: "Fresher / Entry-Level",
-    description: "Leads with skills, projects, coursework and education for early-career profiles.",
-    order: ["header", "summary", "skills", "projects", "education", "additional", "experience"],
+    description: "Early-career emphasis while keeping the required professional section order.",
+    order: ["header", "summary", "education", "skills", "experienceProjects", "certificationsAchievements", "additional"],
     compactDetails: true,
     maxBullets: 4,
     maxSkillsPerGroup: 14,
@@ -85,21 +92,20 @@ function wrappedSkillGroups(group: ResumeSkillGroup, maxPerGroup: number): Resum
   return wrapped;
 }
 
-function renderSkills(groups: ResumeSkillGroup[], maxPerGroup: number): string {
+function renderSkills(groups: ResumeSkillGroup[], maxPerGroup: number): string[] {
   return groups
     .flatMap((group) => wrappedSkillGroups(group, maxPerGroup))
     .map((group) => (group.items.length > 0 ? `${group.label}: ${group.items.join(", ")}` : ""))
-    .filter(Boolean)
-    .join("\n");
+    .filter(Boolean);
 }
 
-function renderEntry(entry: ResumeEntry, compactDetails: boolean, maxBullets: number): string {
+function entryLines(entry: ResumeEntry, compactDetails: boolean, maxBullets: number): string[] {
   const lines: string[] = [];
   const context = [entry.title, ...entry.details].map((value) => value.trim()).filter(Boolean);
 
   if (context.length === 0) {
     lines.push(...entry.bullets.slice(0, maxBullets).map((bullet) => `- ${bullet}`));
-    return lines.join("\n");
+    return lines;
   }
 
   if (compactDetails && context.length > 1) {
@@ -109,49 +115,105 @@ function renderEntry(entry: ResumeEntry, compactDetails: boolean, maxBullets: nu
   }
 
   lines.push(...entry.bullets.slice(0, maxBullets).map((bullet) => `- ${bullet}`));
-  return lines.join("\n");
+  return lines;
 }
 
-function renderEntries(entries: ResumeEntry[], compactDetails: boolean, maxBullets: number): string {
-  return entries
-    .map((entry) => renderEntry(entry, compactDetails, maxBullets))
-    .filter(Boolean)
-    .join("\n\n");
+function renderEntries(entries: ResumeEntry[], compactDetails: boolean, maxBullets: number): string[] {
+  const lines: string[] = [];
+  entries.forEach((entry, index) => {
+    const rendered = entryLines(entry, compactDetails, maxBullets);
+    if (rendered.length === 0) return;
+    if (index > 0) lines.push("");
+    lines.push(...rendered);
+  });
+  return lines;
 }
 
-function projectsHeading(document: ResumeDocument): string {
-  const label = document.projectsHeading.toUpperCase();
-  if (!/project/i.test(label) && /achievement|hackathon|course\s?work/i.test(label)) return label;
-  return "PROJECTS & ACHIEVEMENTS";
+function normalizeAdditional(document: ResumeDocument): ResumeBlock[] {
+  const blocks: ResumeBlock[] = [];
+  for (const block of document.additional) {
+    const lines = block.lines.map((line) => line.trim()).filter(Boolean);
+    if (lines.length === 0) continue;
+    const heading = block.heading.trim().toUpperCase() || "ADDITIONAL INFORMATION";
+    const existing = blocks.find((item) => item.heading === heading);
+    if (existing) {
+      for (const line of lines) {
+        if (!existing.lines.some((value: string) => value.toLowerCase() === line.toLowerCase())) existing.lines.push(line);
+      }
+    } else {
+      blocks.push({ heading, lines });
+    }
+  }
+  return blocks;
+}
+
+export function buildResumeSections(document: ResumeDocument, id: ResumeTemplateId = DEFAULT_RESUME_TEMPLATE): ResumeRenderedSection[] {
+  const template = templateFor(id);
+  const education = document.education.map((line) => line.trim()).filter(Boolean);
+  const skills = renderSkills(document.skills, template.maxSkillsPerGroup);
+  const practical = renderEntries([...document.experience, ...document.projects], template.compactDetails, template.maxBullets);
+  const certs = document.certifications.map((line) => line.trim()).filter(Boolean).map((line)=> line.startsWith('- ') ? line : line);
+  const additionalBlocks = normalizeAdditional(document);
+  const additionalLines: string[] = [];
+  additionalBlocks.forEach((block, index) => {
+    if (index > 0) additionalLines.push("");
+    additionalLines.push(`${block.heading}: ${block.lines.join(" | ")}`);
+  });
+
+  const byKey: Record<ResumeSectionKey, ResumeRenderedSection> = {
+    header: { key: "header", lines: document.header.map((line) => line.trim()).filter(Boolean) },
+    summary: { key: "summary", heading: "PROFESSIONAL SUMMARY", lines: document.summary.trim() ? [document.summary.trim()] : [] },
+    education: { key: "education", heading: "EDUCATION", lines: education },
+    skills: { key: "skills", heading: "SKILLS", lines: skills },
+    experienceProjects: { key: "experienceProjects", heading: "EXPERIENCE / PROJECTS / HACKATHONS", lines: practical },
+    certificationsAchievements: { key: "certificationsAchievements", heading: "CERTIFICATIONS & ACHIEVEMENTS", lines: certs },
+    additional: { key: "additional", heading: "ADDITIONAL INFORMATION", lines: additionalLines },
+  };
+
+  return template.order.map((key) => byKey[key]).filter((section) => section.lines.length > 0);
 }
 
 export function renderStructuredResume(document: ResumeDocument, id: ResumeTemplateId = DEFAULT_RESUME_TEMPLATE): string {
-  const template = templateFor(id);
-  const sections: Record<ResumeSectionKey, string> = {
-    header: document.header.filter(Boolean).join("\n"),
-    summary: document.summary.trim() ? `PROFESSIONAL SUMMARY\n${document.summary.trim()}` : "",
-    skills: renderSkills(document.skills, template.maxSkillsPerGroup)
-      ? `SKILLS\n${renderSkills(document.skills, template.maxSkillsPerGroup)}`
-      : "",
-    experience: document.experience.length > 0
-      ? `EXPERIENCE\n${renderEntries(document.experience, template.compactDetails, template.maxBullets)}`
-      : "",
-    projects: document.projects.length > 0
-      ? `${projectsHeading(document)}\n${renderEntries(document.projects, template.compactDetails, template.maxBullets)}`
-      : "",
-    education: document.education.length > 0 || document.certifications.length > 0
-      ? `EDUCATION & CERTIFICATIONS\n${[...document.education, ...document.certifications].join("\n")}`
-      : "",
-    additional: document.additional
-      .filter((section) => section.lines.length > 0)
-      .map((section) => `${section.heading.toUpperCase()}\n${section.lines.join("\n")}`)
-      .join("\n\n"),
-  };
-
-  return template.order
-    .map((key) => sections[key].trim())
+  return buildResumeSections(document, id)
+    .map((section) => {
+      if (section.key === "header") return section.lines.join("\n");
+      return [section.heading ?? "", ...section.lines].filter(Boolean).join("\n");
+    })
     .filter(Boolean)
     .join("\n\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+export function renderStructuredResumeMarkdown(document: ResumeDocument, id: ResumeTemplateId = DEFAULT_RESUME_TEMPLATE): string {
+  return buildResumeSections(document, id)
+    .map((section) => {
+      if (section.key === "header") {
+        const [name, ...rest] = section.lines;
+        const lines: string[] = [];
+        if (name) lines.push(`# ${name}`);
+        if (rest.length) lines.push(rest.join("  \n"));
+        return lines.join("\n\n");
+      }
+      const lines = [section.heading ? `## ${section.heading}` : ""];
+      for (const line of section.lines) {
+        if (!line.trim()) {
+          lines.push("");
+          continue;
+        }
+        if (line.startsWith("- ")) lines.push(line);
+        else if (/^[A-Za-z].+:\s/.test(line) && section.key === "skills") lines.push(`- ${line}`);
+        else lines.push(line);
+      }
+      return lines.filter(Boolean).join("\n");
+    })
+    .filter(Boolean)
+    .join("\n\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function buildResumeFileName(role: string, company: string, templateId: ResumeTemplateId): string {
+  const slug = (value: string) => value.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "resume";
+  return `${slug(role || "target-role")}-${slug(company || "company")}-${templateId}-tailored-resume`;
 }
