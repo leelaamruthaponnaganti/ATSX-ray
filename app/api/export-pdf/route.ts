@@ -1,4 +1,4 @@
-﻿import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { jsonError, methodNotAllowed, readJsonBody, withApiErrors } from "@/lib/api/response";
 import { parseStructuredResume, type ResumeDocument } from "@/lib/enhancement/resumeStructure";
 import { buildResumeSections, isResumeTemplateId, type ResumeTemplateId } from "@/lib/enhancement/resumeTemplates";
@@ -38,15 +38,14 @@ function escapePdfText(text: string): string {
     .replace(/\(/g, "\\(")
     .replace(/\)/g, "\\)")
     .replace(/[^\x20-\x7E]/g, (ch) => {
-      // basic latin-1 fallback for common punctuation
-      const map: Record<string, string> = { "•": "-", "—": "-", "–": "-", "’": "'", "“": '"', "”": '"', "é": "e" };
-      return map[ch] ?? "?";
+      const map: Record<string, string> = { "\u2022": "-", "\u2014": "-", "\u2013": "-", "\u2018": "'", "\u2019": "'", "\u201C": '"', "\u201D": '"', "\u00E9": "e" };
+      return map[ch] ?? " ";
     });
 }
 
 function approxWidth(text: string, size: number): number {
-  // Helvetica average width approximation (good enough for clean ATS layout)
-  return text.length * size * 0.52;
+  // Times average width approximation for clean ATS layout.
+  return text.length * size * 0.5;
 }
 
 function wrapText(text: string, size: number, maxWidth: number): string[] {
@@ -61,7 +60,6 @@ function wrapText(text: string, size: number, maxWidth: number): string[] {
       current = next;
     } else {
       if (current) lines.push(current);
-      // hard-break very long tokens
       if (approxWidth(word, size) > maxWidth) {
         let chunk = "";
         for (const char of word) {
@@ -110,58 +108,55 @@ function layoutDocument(document: ResumeDocument, templateId: ResumeTemplateId):
       y -= opts.leading;
     }
   };
+  const rule = () => {
+    ensure(8);
+    lines.push({ text: "__RULE__", x: marginX, y: yPos() + 9, size: 0, font: "regular" });
+    y -= 4;
+  };
 
   for (const section of sections) {
     if (section.key === "header") {
       const [name, ...rest] = section.lines;
       if (name) push(name.toUpperCase(), { size: 18, font: "bold", leading: 22 });
-      if (rest.length) push(rest.join(" | "), { size: 9.5, font: "regular", leading: 13 });
-      y -= 4;
+      if (rest.length) push(rest.join(" | "), { size: 10, font: "regular", leading: 13 });
+      rule();
+      y -= 2;
       continue;
     }
 
-    push((section.heading ?? "").toUpperCase(), { size: 11, font: "bold", leading: 15 });
-    // simple rule line
-    ensure(6);
-    lines.push({ text: "__RULE__", x: marginX, y: yPos() + 10, size: 0, font: "regular" });
-    y -= 2;
+    push((section.heading ?? "").toUpperCase(), { size: 11.5, font: "bold", leading: 15 });
+    rule();
 
     for (const raw of section.lines) {
       const line = raw.trim();
       if (!line) { y -= 6; continue; }
       if (line.startsWith("- ")) {
-        push("•", { size: 10, font: "regular", leading: 0, indent: 0, maxWidth: 10 });
-        // rewrite last bullet glyph position by adding text line manually
-        const bullet = lines.pop();
-        const bulletY = bullet?.y ?? yPos();
-        const textLines = wrapText(line.slice(2).trim(), 10, contentW - 14);
+        const textLines = wrapText(line.slice(2).trim(), 10.5, contentW - 14);
         for (let i = 0; i < textLines.length; i++) {
           ensure(13);
-          if (i === 0) lines.push({ text: "•", x: marginX + 2, y: yPos(), size: 10, font: "regular" });
-          lines.push({ text: textLines[i], x: marginX + 14, y: yPos(), size: 10, font: "regular" });
+          if (i === 0) lines.push({ text: "-", x: marginX + 2, y: yPos(), size: 10.5, font: "regular" });
+          lines.push({ text: textLines[i], x: marginX + 14, y: yPos(), size: 10.5, font: "regular" });
           y -= 13;
         }
-        void bulletY;
       } else {
         const labeled = /^([A-Za-z][A-Za-z /&-]{0,35}):\s*(.+)$/.exec(line);
         if (labeled) {
           const prefix = `${labeled[1]}: `;
-          const prefixW = Math.min(contentW * 0.45, approxWidth(prefix, 10) + 2);
-          const wrapped = wrapText(line, 10, contentW);
+          const prefixW = Math.min(contentW * 0.45, approxWidth(prefix, 10.5) + 2);
+          const wrapped = wrapText(line, 10.5, contentW);
           for (let i = 0; i < wrapped.length; i++) {
             ensure(13);
             const wline = wrapped[i];
             if (i === 0 && wline.startsWith(prefix)) {
-              lines.push({ text: prefix, x: marginX, y: yPos(), size: 10, font: "bold" });
-              lines.push({ text: wline.slice(prefix.length), x: marginX + prefixW, y: yPos(), size: 10, font: "regular" });
+              lines.push({ text: prefix, x: marginX, y: yPos(), size: 10.5, font: "bold" });
+              lines.push({ text: wline.slice(prefix.length), x: marginX + prefixW, y: yPos(), size: 10.5, font: "regular" });
             } else {
-              // For wrapped labeled lines, just render plainly (keeps layout safe)
-              lines.push({ text: wline, x: marginX + (i === 0 ? 0 : prefixW), y: yPos(), size: 10, font: "regular" });
+              lines.push({ text: wline, x: marginX + (i === 0 ? 0 : prefixW), y: yPos(), size: 10.5, font: "regular" });
             }
             y -= 13;
           }
         } else {
-          push(line, { size: 10, font: "regular", leading: 13 });
+          push(line, { size: 10.5, font: "regular", leading: 13 });
         }
       }
     }
@@ -174,23 +169,16 @@ function layoutDocument(document: ResumeDocument, templateId: ResumeTemplateId):
 function buildPdf(document: ResumeDocument, templateId: ResumeTemplateId): Buffer {
   const allLines = layoutDocument(document, templateId);
   const pageHeight = 792;
-  const pages: PdfLine[][] = [];
-  for (const line of allLines) {
-    const pageIndex = Math.max(0, Math.floor((pageHeight - 52 - line.y) / pageHeight));
-    // layout already placed by absolute y adjusted per page; easier: recompute by y ranges
-  }
-  // Simpler: split by stored y being relative to page top chunk
   const byPage = new Map<number, PdfLine[]>();
   for (const line of allLines) {
-    // y was encoded as (y_on_page - page*pageHeight). Recover page.
     const p = Math.floor((pageHeight - 52 - line.y) / pageHeight + 0.0001);
     const page = Math.max(0, p);
     const list = byPage.get(page) ?? [];
-    // convert back to page-local y
     list.push({ ...line, y: line.y + page * pageHeight });
     byPage.set(page, list);
   }
   const pageCount = Math.max(1, ...[...byPage.keys()].map((k) => k + 1));
+  const pages: PdfLine[][] = [];
   for (let i = 0; i < pageCount; i++) pages.push(byPage.get(i) ?? []);
 
   const objects: string[] = [];
@@ -198,18 +186,17 @@ function buildPdf(document: ResumeDocument, templateId: ResumeTemplateId): Buffe
   const fontBoldId = 4;
   const pageObjectIds: number[] = [];
 
-  // Placeholder objects: 1 catalog, 2 pages
   objects.push("<< /Type /Catalog /Pages 2 0 R >>"); // 1
-  objects.push(""); // 2 pages, filled later
-  objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"); // 3
-  objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"); // 4
+  objects.push(""); // 2
+  objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>"); // 3
+  objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Times-Bold >>"); // 4
 
   for (let i = 0; i < pages.length; i++) {
     const pageLines = pages[i];
     const contentParts: string[] = [];
     for (const line of pageLines) {
       if (line.text === "__RULE__") {
-        contentParts.push(`q 0.75 G 54 ${line.y.toFixed(2)} 504 0.5 re f Q`);
+        contentParts.push(`q 0.65 G 54 ${line.y.toFixed(2)} 504 0.6 re f Q`);
         continue;
       }
       const font = line.font === "bold" ? "/F2" : "/F1";

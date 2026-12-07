@@ -1,16 +1,13 @@
-﻿import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
+import { BorderStyle, Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import { jsonError, methodNotAllowed, readJsonBody, withApiErrors } from "@/lib/api/response";
-import { Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import { parseStructuredResume, type ResumeDocument } from "@/lib/enhancement/resumeStructure";
 import { buildResumeSections, isResumeTemplateId, type ResumeTemplateId } from "@/lib/enhancement/resumeTemplates";
 
 export const runtime = "nodejs";
 
-const TEMPLATE_FONTS: Record<ResumeTemplateId, string> = {
-  "classic-ats": "Georgia",
-  "modern-clean": "Calibri",
-  "fresher-entry": "Arial",
-};
+const FONT = "Times New Roman";
+const RULE = { color: "666666", space: 1, style: BorderStyle.SINGLE, size: 6 };
 
 export const GET = methodNotAllowed;
 export const PUT = methodNotAllowed;
@@ -39,7 +36,6 @@ function getDocument(body: unknown): { document: ResumeDocument; templateId: Res
 
 function paragraphsForDocument(document: ResumeDocument, templateId: ResumeTemplateId): Paragraph[] {
   const sections = buildResumeSections(document, templateId);
-  const font = TEMPLATE_FONTS[templateId];
   const paragraphs: Paragraph[] = [];
 
   for (const section of sections) {
@@ -47,29 +43,29 @@ function paragraphsForDocument(document: ResumeDocument, templateId: ResumeTempl
       const [name, ...rest] = section.lines;
       if (name) {
         paragraphs.push(new Paragraph({
-          spacing: { after: 80 },
-          children: [new TextRun({ text: name, bold: true, size: 36, font })],
+          spacing: { after: 60 },
+          children: [new TextRun({ text: name, bold: true, size: 36, font: FONT })],
         }));
       }
-      if (rest.length) {
-        paragraphs.push(new Paragraph({
-          spacing: { after: 180 },
-          children: [new TextRun({ text: rest.join(" | "), size: 20, color: "444444", font })],
-        }));
-      }
+      paragraphs.push(new Paragraph({
+        spacing: { after: 180 },
+        border: { bottom: RULE },
+        children: [new TextRun({ text: rest.join(" | "), size: 20, color: "444444", font: FONT })],
+      }));
       continue;
     }
 
     paragraphs.push(new Paragraph({
-      text: section.heading ?? "",
       heading: HeadingLevel.HEADING_2,
-      spacing: { before: 120, after: 80 },
+      spacing: { before: 120, after: 100 },
+      border: { bottom: RULE },
+      children: [new TextRun({ text: section.heading ?? "", bold: true, size: 22, font: FONT, allCaps: true })],
     }));
 
     for (const raw of section.lines) {
       const line = raw.trim();
       if (!line) {
-        paragraphs.push(new Paragraph({ text: "", spacing: { after: 80 } }));
+        paragraphs.push(new Paragraph({ text: "", spacing: { after: 60 } }));
         continue;
       }
       if (line.startsWith("- ")) {
@@ -84,14 +80,14 @@ function paragraphsForDocument(document: ResumeDocument, templateId: ResumeTempl
           paragraphs.push(new Paragraph({
             spacing: { after: 60 },
             children: [
-              new TextRun({ text: `${labeled[1]}: `, bold: true, size: 22, font }),
-              new TextRun({ text: labeled[2], size: 22, font }),
+              new TextRun({ text: `${labeled[1]}: `, bold: true, size: 22, font: FONT }),
+              new TextRun({ text: labeled[2], size: 22, font: FONT }),
             ],
           }));
         } else {
           paragraphs.push(new Paragraph({
             spacing: { after: 60 },
-            children: [new TextRun({ text: line, size: 22, font })],
+            children: [new TextRun({ text: line, size: 22, font: FONT })],
           }));
         }
       }
@@ -112,7 +108,7 @@ export async function POST(request: NextRequest) {
         styles: {
           default: {
             document: {
-              run: { font: TEMPLATE_FONTS[parsed.templateId], size: 22 },
+              run: { font: FONT, size: 22, color: "222222" },
               paragraph: { spacing: { line: 276 } },
             },
           },

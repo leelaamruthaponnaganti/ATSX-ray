@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BASE = process.env.BASE_URL ?? "http://localhost:3000";
 
 const jd = `Senior Frontend Engineer. Requirements: React, TypeScript, Next.js, Tailwind CSS, REST APIs, CI/CD, Agile, accessibility, testing and clear communication. You will lead projects and mentor engineers. Improve performance and write unit tests.`;
@@ -604,6 +608,31 @@ async function run() {
   const hugeResponse = await fetch(`${BASE}/api/analyze`, { method: "POST", body: huge });
   const hugeResponseBody = await readJsonBody(hugeResponse);
   report("Oversized file returns JSON 413", isJsonError(hugeResponse, hugeResponseBody, 413));
+
+  const builderSource = fs.readFileSync(path.join(ROOT, "components/enhance/TailoredResumeBuilder.tsx"), "utf8");
+  report(
+    "Tailored builder uses neutral Role/Company placeholders",
+    builderSource.includes('placeholder="Role"') && builderSource.includes('placeholder="Company name"') && !builderSource.includes('placeholder="Onebridge"') && !builderSource.includes('placeholder="Senior Frontend Engineer"'),
+    "Role/Company name placeholders"
+  );
+  const previewSource = fs.readFileSync(path.join(ROOT, "components/enhance/TailoredResumePreview.tsx"), "utf8");
+  report(
+    "Preview uses Times New Roman and header/heading dividers",
+    previewSource.includes('Times New Roman') && (previewSource.match(/border-b/g) || []).length >= 3,
+    "Times New Roman + borders"
+  );
+  const docxSource = fs.readFileSync(path.join(ROOT, "app/api/export-docx/route.ts"), "utf8");
+  const pdfSource = fs.readFileSync(path.join(ROOT, "app/api/export-pdf/route.ts"), "utf8");
+  report(
+    "DOCX/PDF exports use Times fonts and divider rules",
+    docxSource.includes('Times New Roman') && docxSource.includes('border: { bottom: RULE }') && pdfSource.includes('Times-Roman') && pdfSource.includes('__RULE__'),
+    "Times + rule lines"
+  );
+  report(
+    "Tailored output has no malformed ++ token",
+    !/\+\+/.test(tailoredText || ""),
+    "no ++"
+  );
 
   console.log(`\n${passed} passed, ${failed} failed\n`);
   if (failed > 0) process.exitCode = 1;

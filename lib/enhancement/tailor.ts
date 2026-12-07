@@ -328,12 +328,30 @@ export function stripCompanyMentions(text: string, company: string): string {
     .trim();
 }
 
+function cleanOcrRole(value: string): string {
+  return value
+    .replace(/[|]/g, " ")
+    .replace(/[“”]/g, '"')
+    .replace(/[’]/g, "'")
+    .replace(/\s+/g, " ")
+    .replace(/^[+\-*/:|\s]+/, "")
+    .replace(/\b\+\+\b/g, "")
+    .trim();
+}
+
 function roleTypeFrom(input: EnhanceRequest): string {
-  let role = input.targetRole.trim();
-  const company = input.targetCompany.trim();
+  let role = cleanOcrRole(input.targetRole);
+  const company = cleanOcrRole(input.targetCompany);
   if (company) role = stripCompanyMentions(role, company);
-  role = role.replace(/\s+(?:at|for|with)\s+.+$/i, "").replace(/^[,\s-]+|[,\s-]+$/g, "");
-  return role || input.targetRole.trim();
+  role = role
+    .replace(/^(?:target role|role|position|designation)\s*[:-]?\s*/i, "")
+    .replace(/^(?:applying for|seeking)\s+/i, "")
+    .replace(/\s+(?:at|for|with)\s+.+$/i, "")
+    .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9)+]+$/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  const fallback = cleanOcrRole(input.targetRole).replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9)+]+$/g, "").trim();
+  return role || fallback || "Professional";
 }
 
 function buildSummary(
@@ -354,8 +372,10 @@ function buildSummary(
         return focus ? `a practical background centred on ${focus.charAt(0).toLowerCase()}${focus.slice(1)}` : "a practical, role-relevant background";
       })();
   const goalRole = roleType.replace(/\s+/g, " ");
-  const summary = `${roleType} candidate with ${levelPhrase(input.experienceLevel)} and ${profile}. Career goal: to apply these strengths in ${articleFor(goalRole)} ${goalRole} role and deliver measurable, high-quality outcomes.`;
-  return stripCompanyMentions(summary, input.targetCompany);
+  const safeRole = roleType.replace(/^[+\-*/:|\s]+/, "").trim() || "Professional";
+  const safeGoalRole = goalRole.replace(/^[+\-*/:|\s]+/, "").trim() || safeRole;
+  const summary = `${safeRole} candidate with ${levelPhrase(input.experienceLevel)} and ${profile}. Career goal: to apply these strengths in ${articleFor(safeGoalRole)} ${safeGoalRole} role and deliver measurable, high-quality outcomes.`;
+  return stripCompanyMentions(summary, input.targetCompany).replace(/^[+\-*/:|\s]+/, "").trim();
 }
 
 function mergeGroups(groups: ResumeSkillGroup[]): ResumeSkillGroup[] {

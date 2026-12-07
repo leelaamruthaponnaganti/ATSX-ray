@@ -105,8 +105,55 @@ function cleanOcrArtifacts(value: string): string {
       .replace(/\b(\d{1,3})\s*%\b/g, "$1%")
       .replace(/\b(\d{1,2})\s*\/\s*(\d{4})\b/g, "$1/$2")
       .replace(/\b((?:19|20)\d{2})\s*[-–]\s*((?:19|20)\d{2}|Present|Current)\b/gi, "$1 - $2")
-      .replace(/\s+\|\s+/g, " | "),
+      .replace(/\s*\|\s*/g, " | ")
+      .replace(/\s+([,.;:])/g, "$1")
+      .replace(/([\[(])\s+/g, "$1")
+      .replace(/\s+([\])])/g, "$1"),
   );
+}
+
+function cleanSummaryText(value: string): string {
+  const cleaned = cleanOcrArtifacts(value)
+    .replace(/^[+\-*/:|\s]+/, "")
+    .replace(/^(?:professional summary|summary|profile|objective)\s*[:-]?\s*/i, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  const sentences = cleaned.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  const limited = (sentences.length > 0 ? sentences : [cleaned]).slice(0, 3).join(" ").trim();
+  return limited.slice(0, 520).trim();
+}
+
+function looksLikeEducationLine(line: string): boolean {
+  const clean = cleanOcrArtifacts(line);
+  if (!clean || looksLikeContactLine(clean)) return false;
+  if (/\b(b\.?tech|b\.?e\.?|b\.?sc|m\.?sc|bca|mca|bachelor|master|diploma|intermediate|12th|xii|hsc|higher secondary|secondary|10th|x\b|ssc|cbse|icse|matric|university|college|school|institute|cgpa|gpa|percentage|board)\b/i.test(clean)) {
+    return /\b(19|20)\d{2}\b|\b(10th|12th|xii|x\b|ssc|hsc|intermediate|secondary|cgpa|gpa|percentage|board|university|college|school|bca|b\.?tech|mca|diploma)\b/i.test(clean);
+  }
+  return false;
+}
+
+function looksLikeSkillLine(line: string): boolean {
+  const clean = cleanOcrArtifacts(line);
+  if (!clean || looksLikeContactLine(clean) || looksLikeEducationLine(clean)) return false;
+  if (/^([A-Za-z][A-Za-z /&-]{0,35}):\s*.+$/.test(clean)) return true;
+  const parts = clean.split(/[,;|•]+/).map((p) => p.trim()).filter(Boolean);
+  return parts.length >= 3 && clean.length <= 180;
+}
+
+function looksLikeProjectOrExperienceLine(line: string): boolean {
+  const clean = cleanOcrArtifacts(line);
+  if (!clean) return false;
+  if (BULLET_PREFIX.test(clean)) return true;
+  if (ROLE_WORD.test(clean) && /\b(19|20)\d{2}\b|present|current|intern|project|developer|engineer/i.test(clean)) return true;
+  if (/\b(project|hackathon|internship|experience|built|developed|created|designed|implemented)\b/i.test(clean) && clean.length <= 180) return true;
+  return false;
+}
+
+function looksLikeCertificationLine(line: string): boolean {
+  const clean = cleanOcrArtifacts(line);
+  if (!clean) return false;
+  return /\b(certif|certificate|certification|course|award|achievement|hackathon|winner|rank|leetcode|coursera|udemy|nptel|google|microsoft|aws)\b/i.test(clean) && !looksLikeEducationLine(clean);
 }
 
 function isDeclarationLine(line: string): boolean {
@@ -156,11 +203,21 @@ function joinParagraph(lines: string[]): string {
   return cleanOcrArtifacts(lines.join(" "));
 }
 
+function cleanSkillItem(value: string): string {
+  return cleanOcrArtifacts(value)
+    .replace(/^[-*●▪◦▸►‣–—]+\s*/, "")
+    .replace(/^\s*(?:and|or)\s+/i, "")
+    .replace(/[\s:;,-]+$/g, "")
+    .replace(/\((?:knowledge of|basic|basics|familiar with)?\s*$/i, "")
+    .replace(/\b(?:knowledge of|familiar with)\s*$/i, "")
+    .trim();
+}
+
 function splitItems(value: string): string[] {
   return value
     .split(/[,;|•]+/)
-    .map((item) => cleanOcrArtifacts(item).replace(/^[-*●▪◦▸►‣–—]+\s*/, ""))
-    .filter((item) => item.length > 0 && !isJunkSkillTerm(item));
+    .map((item) => cleanSkillItem(item))
+    .filter((item) => item.length > 1 && !isJunkSkillTerm(item));
 }
 
 const PRESERVED_SKILL_LABELS = ["Technical", "Tools", "Customer Support", "Domain", "Platforms", "Languages", "Soft Skills"];
@@ -285,8 +342,12 @@ function parseAdditionalLines(lines: string[]): string[] {
   for (const raw of lines) {
     const line = cleanOcrArtifacts(raw).trim();
     if (!line || isNoiseLine(line)) continue;
+    if (looksLikeContactLine(line) || looksLikeEducationLine(line)) continue;
     const bullet = BULLET_PREFIX.exec(line);
-    result.push(cleanLine(bullet?.[1] ?? line));
+    let value = cleanLine(bullet?.[1] ?? line);
+    value = value.replace(/^(?:additional information|languages?|hobbies(?:\s*&\s*interests)?|interests)\s*[:-]\s*/i, "").trim();
+    if (!value) continue;
+    result.push(value);
   }
   return result;
 }
@@ -313,8 +374,23 @@ function looksLikeContactLine(line: string): boolean {
   return EMAIL_RE.test(line) || PHONE_RE.test(line) || URL_RE.test(line);
 }
 
+function splitContactSegments(line: string): string[] {
+  const cleaned = cleanOcrArtifacts(line);
+  if (!cleaned) return [];
+  if (EMAIL_RE.test(cleaned) || URL_RE.test(cleaned) || PHONE_RE.test(cleaned)) {
+    return cleaned
+      .split(/\s*[|•]\s*|\s{2,}/)
+      .map((part) => cleanOcrArtifacts(part))
+      .filter(Boolean);
+  }
+  return [cleaned];
+}
+
 function normalizeHeader(lines: string[]): string[] {
-  const cleaned = lines.map(cleanOcrArtifacts).map(cleanLine).filter((line) => line && !isNoiseLine(line));
+  const cleaned = lines
+    .flatMap(splitContactSegments)
+    .map(cleanLine)
+    .filter((line) => line && !isNoiseLine(line) && !DECLARATION.test(line));
   if (cleaned.length === 0) return [];
   const nameIndex = cleaned.findIndex((line) => !looksLikeContactLine(line) && line.length <= 80);
   const ordered = nameIndex > 0 ? [cleaned[nameIndex], ...cleaned.filter((_, index) => index !== nameIndex)] : cleaned;
@@ -334,10 +410,38 @@ export function parseStructuredResume(text: string): ResumeDocument {
 
   if (headings.length === 0) {
     const content = lines.map(cleanOcrArtifacts).map(cleanLine).filter((line) => line && !isNoiseLine(line));
-    document.header = normalizeHeader(content.slice(0, 4));
-    document.summary = joinParagraph(content.slice(2, 5));
-    const rest = content.slice(5);
-    if (rest.length > 0) document.additional.push({ heading: "ADDITIONAL INFORMATION", lines: rest });
+    document.header = normalizeHeader(content.slice(0, 6));
+    const remaining = content.filter((line) => !document.header.some((h) => normalizeForMatch(h) === normalizeForMatch(line)));
+    const summaryLines: string[] = [];
+    const unclassified: string[] = [];
+    for (const line of remaining) {
+      if (isDeclarationLine(line) || looksLikeContactLine(line)) continue;
+      if (looksLikeEducationLine(line)) { addLines(document.education, [line]); continue; }
+      if (looksLikeCertificationLine(line)) { addLines(document.certifications, [line]); continue; }
+      if (looksLikeProjectOrExperienceLine(line)) { document.projects.push(...entriesFromLines([line])); continue; }
+      if (looksLikeSkillLine(line)) { document.skills = mergeSkillGroups([...document.skills, ...parseSkillGroups(line, "Technical")]); continue; }
+      if (/\b(english|hindi|tamil|telugu|marathi|bengali|kannada|malayalam|urdu|french|german|spanish)\b/i.test(line) && line.length < 120) {
+        document.additional.push({ heading: "LANGUAGES", lines: [line] });
+        continue;
+      }
+      if (/\b(hobby|hobbies|interest|interests|reading|music|sports|travel|gaming)\b/i.test(line) && line.length < 120) {
+        document.additional.push({ heading: "HOBBIES & INTERESTS", lines: [line.replace(/^(?:hobbies|interests|hobbies\s*&\s*interests)\s*[:-]\s*/i, "").trim()] });
+        continue;
+      }
+      if (summaryLines.join(" ").length < 260 && line.length > 35 && !/^[-•]/.test(line)) summaryLines.push(line);
+      else unclassified.push(line);
+    }
+    document.summary = cleanSummaryText(summaryLines.join(" "));
+    if (unclassified.length > 0) {
+      const edu = unclassified.filter(looksLikeEducationLine);
+      const certs = unclassified.filter((l) => looksLikeCertificationLine(l) && !looksLikeEducationLine(l));
+      const rest = unclassified.filter((l) => !looksLikeEducationLine(l) && !looksLikeCertificationLine(l) && !looksLikeContactLine(l));
+      if (edu.length) addLines(document.education, edu);
+      if (certs.length) addLines(document.certifications, certs);
+      if (rest.length) document.additional.push({ heading: "ADDITIONAL INFORMATION", lines: rest });
+    }
+    document.education = sortEducationReverseChronological(uniqueStrings(document.education));
+    document.certifications = uniqueStrings(document.certifications).filter((line) => !isNoiseLine(line));
     return document;
   }
 
@@ -356,7 +460,7 @@ export function parseStructuredResume(text: string): ResumeDocument {
 
     switch (heading.name) {
       case "summary":
-        document.summary = joinParagraph(body.filter((line) => !isNoiseLine(line)));
+        document.summary = cleanSummaryText(joinParagraph(body.filter((line) => !isNoiseLine(line))));
         break;
       case "skills":
       case "personalSkills":
@@ -418,20 +522,56 @@ export function parseStructuredResume(text: string): ResumeDocument {
     }
   }
 
-  document.education = sortEducationReverseChronological(uniqueStrings(document.education));
-  document.certifications = uniqueStrings(document.certifications).filter((line) => !isNoiseLine(line));
-  document.header = normalizeHeader(document.header);
-
-  // Merge accidental header contact lines that ended up in education/additional.
+  // Post-clean: keep contact in header only; route education-like lines out of additional; remove junk.
   const movedContacts: string[] = [];
-  document.education = document.education.filter((line) => {
+  const pullContacts = (lines: string[]) => lines.filter((line) => {
     if (looksLikeContactLine(line) && !/\b(university|college|school|institute|b\.|m\.|bca|mca|btech|class|xii|x\b)/i.test(line)) {
       movedContacts.push(line);
       return false;
     }
-    return true;
+    return !isNoiseLine(line);
   });
-  if (movedContacts.length > 0) document.header = normalizeHeader([...document.header, ...movedContacts]);
+  document.education = pullContacts(document.education);
+  document.certifications = pullContacts(document.certifications);
+
+  const cleanedAdditional: ResumeBlock[] = [];
+  for (const block of document.additional) {
+    const heading = (block.heading || "ADDITIONAL INFORMATION").toUpperCase().replace(/\s*:?\s*$/, "").trim();
+    const safeHeading = /LANGUAGE|HOBB|INTEREST|ADDITIONAL|COURSEWORK|VOLUNTEER|ACTIVIT/.test(heading)
+      ? (/LANGUAGE/.test(heading) ? "LANGUAGES" : /HOBB|INTEREST|ACTIVIT/.test(heading) ? "HOBBIES & INTERESTS" : /COURSEWORK/.test(heading) ? "COURSEWORK" : "ADDITIONAL INFORMATION")
+      : null;
+    const lines: string[] = [];
+    for (const raw of block.lines) {
+      const line = cleanOcrArtifacts(raw).trim();
+      if (!line || isNoiseLine(line)) continue;
+      if (looksLikeContactLine(line) && !/\b(university|college|school|institute)\b/i.test(line)) { movedContacts.push(line); continue; }
+      if (looksLikeEducationLine(line)) { addLines(document.education, [line]); continue; }
+      if (!safeHeading) continue;
+      const cleaned = line.replace(/^(?:additional information|languages?|hobbies(?:\s*&\s*interests)?|interests|coursework)\s*[:-]\s*/i, "").trim();
+      if (cleaned) lines.push(cleaned);
+    }
+    if (safeHeading && lines.length) cleanedAdditional.push({ heading: safeHeading, lines });
+  }
+  // merge duplicate additional headings
+  document.additional = [];
+  for (const block of cleanedAdditional) {
+    const existing = document.additional.find((b) => b.heading === block.heading);
+    if (!existing) { document.additional.push(block); continue; }
+    for (const line of block.lines) {
+      if (!existing.lines.some((l) => normalizeForMatch(l) === normalizeForMatch(line))) existing.lines.push(line);
+    }
+  }
+
+  // move coursework block into experience/projects section as a clean entry when no practical entries exist? no, keep as additional.
+  document.education = sortEducationReverseChronological(uniqueStrings(pullContacts(document.education)));
+  document.certifications = uniqueStrings(document.certifications).filter((line) => !isNoiseLine(line));
+  document.summary = cleanSummaryText(document.summary);
+  document.header = normalizeHeader([...document.header, ...movedContacts]);
+  if (document.header.length === 0) {
+    // last resort: keep first non-contact/non-heading line as name-like header
+    const fallback = lines.map(cleanOcrArtifacts).map(cleanLine).find((line) => line && !isNoiseLine(line) && !headingFor(line) && !looksLikeContactLine(line) && line.length <= 80);
+    if (fallback) document.header = [fallback];
+  }
 
   return document;
 }

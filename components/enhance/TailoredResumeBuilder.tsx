@@ -172,20 +172,20 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
 
       <div className="mt-5 grid gap-3 sm:grid-cols-3">
         <label className="block">
-          <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-slate-500">Target Role</span>
+          <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-slate-500">Role</span>
           <input
             value={targetRole}
             onChange={(event) => setTargetRole(event.target.value)}
-            placeholder="Senior Frontend Engineer"
+            placeholder="Role"
             className="w-full rounded-lg border border-line bg-white px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-indigo-400 focus:ring-4 focus:ring-indigo-50"
           />
         </label>
         <label className="block">
-          <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-slate-500">Target Company</span>
+          <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wide text-slate-500">Company name</span>
           <input
             value={targetCompany}
             onChange={(event) => setTargetCompany(event.target.value)}
-            placeholder="Onebridge"
+            placeholder="Company name"
             className="w-full rounded-lg border border-line bg-white px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-indigo-400 focus:ring-4 focus:ring-indigo-50"
           />
         </label>
@@ -363,7 +363,8 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
                 rows={22}
                 spellCheck={false}
                 aria-label="Editable tailored resume"
-                className="w-full resize-y rounded-xl border border-line bg-white px-4 py-3 font-mono text-[11px] leading-[1.7] text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-4 focus:ring-indigo-50"
+                style={{ fontFamily: '"Times New Roman", Times, serif' }}
+                className="w-full resize-y rounded-xl border border-line bg-white px-4 py-3 text-[12px] leading-[1.7] text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-4 focus:ring-indigo-50"
               />
             )}
           </div>

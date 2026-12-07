@@ -129,12 +129,22 @@ function renderEntries(entries: ResumeEntry[], compactDetails: boolean, maxBulle
   return lines;
 }
 
+function cleanAdditionalLine(line: string): string {
+  return line
+    .replace(/^(?:additional information|languages?|hobbies(?:\s*&\s*interests)?|interests|coursework)\s*[:-]\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function normalizeAdditional(document: ResumeDocument): ResumeBlock[] {
   const blocks: ResumeBlock[] = [];
   for (const block of document.additional) {
-    const lines = block.lines.map((line) => line.trim()).filter(Boolean);
+    const rawHeading = block.heading.trim().toUpperCase().replace(/\s*:?\s*$/, "");
+    const heading = /LANGUAGE/.test(rawHeading) ? "LANGUAGES"
+      : /HOBB|INTEREST|ACTIVIT/.test(rawHeading) ? "HOBBIES & INTERESTS"
+      : rawHeading || "ADDITIONAL INFORMATION";
+    const lines = block.lines.map((line) => cleanAdditionalLine(line.trim())).filter(Boolean);
     if (lines.length === 0) continue;
-    const heading = block.heading.trim().toUpperCase() || "ADDITIONAL INFORMATION";
     const existing = blocks.find((item) => item.heading === heading);
     if (existing) {
       for (const line of lines) {
