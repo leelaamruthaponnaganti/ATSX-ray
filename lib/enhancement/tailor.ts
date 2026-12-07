@@ -22,7 +22,7 @@ import {
   isStrongBulletStarter,
   polishBullet,
 } from "./bulletStyle";
-import { emptyResumeDocument, parseStructuredResume, type ResumeSkillGroup } from "./resumeStructure";
+import { emptyResumeDocument, ensureResumeCompleteness, parseStructuredResume, type ResumeSkillGroup } from "./resumeStructure";
 import { DEFAULT_RESUME_TEMPLATE, renderStructuredResume } from "./resumeTemplates";
 
 export interface TailorOutput {
@@ -395,52 +395,50 @@ function mergeGroups(groups: ResumeSkillGroup[]): ResumeSkillGroup[] {
 
 /** Deterministic, truthful resume rewriting that preserves the user's real sections. */
 export function tailorResume(input: EnhanceRequest): TailorOutput {
+  // Always parse the full raw extracted resume text (never partial slices).
+  const source = parseStructuredResume(input.resumeText);
   const sections = splitResumeSections(input.resumeText);
-  const originalNormalized = normalizeForMatch(input.resumeText);
   const skillKeys = pickSkills(input);
+  const originalNormalized = normalizeForMatch(input.resumeText);
   const added = new Set<string>();
   const changes: string[] = [];
 
-  const source = parseStructuredResume(input.resumeText);
+  // Start from full source document so no real section/data is dropped.
   const document = emptyResumeDocument();
-  document.header = source.header;
-  document.education = source.education;
-  const achievementRaw = new Set(
-    sections
-      .filter((section) => section.name === "achievements")
-      .flatMap((section) => section.text.split(/\n/))
-      .map((line) => normalizeForMatch(line.replace(/^[-•*●▪◦▸►‣–—\d.)\s]+/, "")))
-      .filter(Boolean),
-  );
-  document.certifications = source.certifications.filter(
-    (line) => !achievementRaw.has(normalizeForMatch(line.replace(/^[-•*●▪◦▸►‣–—\d.)\s]+/, ""))),
-  );
-  document.additional = source.additional;
-  document.summary = buildSummary(sections, input, skillKeys, originalNormalized);
+  document.header = source.header.length ? source.header.slice() : [];
+  document.summary = buildSummary(sections, input, skillKeys, originalNormalized) || source.summary;
+  document.education = source.education.slice();
+  document.certifications = source.certifications.slice();
+  document.projectsHeading = source.projectsHeading || "EXPERIENCE / PROJECTS / HACKATHONS";
+  document.additional = source.additional.map((b) => ({ heading: b.heading, lines: b.lines.slice() }));
+  document.experience = source.experience.map((e) => ({ ...e, details: e.details.slice(), bullets: e.bullets.slice() }));
+  document.projects = source.projects.map((e) => ({ ...e, details: e.details.slice(), bullets: e.bullets.slice() }));
 
   const mergedSkills = mergeGroups([
     ...skillGroupsFrom(sectionText(sections, ["skills"]), skillKeys, originalNormalized, added, false),
     ...skillGroupsFrom(sectionText(sections, ["personalSkills"]), skillKeys, originalNormalized, added, true),
   ]);
-  // keep only source skills not already represented
   for (const group of source.skills) {
-    const existing = mergedSkills.find((g)=>normalizeForMatch(g.label)===normalizeForMatch(group.label));
+    const existing = mergedSkills.find((g) => normalizeForMatch(g.label) === normalizeForMatch(group.label));
     if (!existing) { mergedSkills.push({ ...group, items: [...group.items] }); continue; }
     for (const item of group.items) {
-      if (!existing.items.some((v)=>normalizeForMatch(v)===normalizeForMatch(item))) existing.items.push(item);
+      if (!existing.items.some((v) => normalizeForMatch(v) === normalizeForMatch(item))) existing.items.push(item);
     }
   }
-  // collapse Personal/Soft Skills duplicate labels
-  const soft = mergedSkills.filter((g)=>/^(soft skills|personal skills|personal)$/i.test(g.label));
+  const soft = mergedSkills.filter((g) => /^(soft skills|personal skills|personal)$/i.test(g.label));
   if (soft.length > 1) {
     const first = soft[0];
-    first.label = 'Soft Skills';
-    for (let i=1;i<soft.length;i++){ for(const item of soft[i].items){ if(!first.items.some((v)=>normalizeForMatch(v)===normalizeForMatch(item))) first.items.push(item);} soft[i].items=[]; }
+    first.label = "Soft Skills";
+    for (let i = 1; i < soft.length; i++) { for (const item of soft[i].items) { if (!first.items.some((v) => normalizeForMatch(v) === normalizeForMatch(item))) first.items.push(item); } soft[i].items = []; }
   }
-  document.skills = mergedSkills.filter((g)=>g.items.length>0);
+  document.skills = mergedSkills.filter((g) => g.items.length > 0);
+  if (document.skills.length === 0) document.skills = source.skills;
 
   let bulletCount = 0;
-  const seenCert = new Set(document.certifications.map((v)=>normalizeForMatch(v.replace(/^[-•]\s+/, ""))));
+  const seenCert = new Set(document.certifications.map((v) => normalizeForMatch(v.replace(/^[-•]\s+/, ""))));
+  // Rewrite practical bullets using section evidence, but never drop source entries.
+  const rewrittenExperience: typeof document.experience = [];
+  const rewrittenProjects: typeof document.projects = [];
   for (const section of sections) {
     if (!PRACTICAL_SECTIONS.has(section.name) && section.name !== "experience") continue;
     const rewritten = rewriteSectionBody(section, skillKeys, originalNormalized, added);
@@ -458,25 +456,20 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
       continue;
     }
 
-    const parsedEntries = parseStructuredResume(`${section.heading}\n${rewritten.text}`);
-    if (section.name === "experience") {
-      document.experience.push(...parsedEntries.experience, ...parsedEntries.projects);
-    } else {
-      document.projects.push(...parsedEntries.projects, ...parsedEntries.experience);
-    }
+    const parsedEntries = parseStructuredResume(section.heading + "\n" + rewritten.text);
+    if (section.name === "experience") rewrittenExperience.push(...parsedEntries.experience, ...parsedEntries.projects);
+    else rewrittenProjects.push(...parsedEntries.projects, ...parsedEntries.experience);
   }
-
-  // Fallback: keep parsed practical entries if section parsing produced none.
+  if (rewrittenExperience.length > 0) document.experience = mergeEntries(document.experience, rewrittenExperience);
+  if (rewrittenProjects.length > 0) document.projects = mergeEntries(document.projects, rewrittenProjects);
   if (document.experience.length === 0 && document.projects.length === 0) {
     document.experience = source.experience;
     document.projects = source.projects;
   }
-  if (document.certifications.length === 0) {
-    document.certifications = source.certifications;
-  }
-
-  // Ensure header always exists at top (never move into other sections)
+  if (document.certifications.length === 0) document.certifications = source.certifications;
   if (document.header.length === 0) document.header = source.header;
+
+  ensureResumeCompleteness(document, input.resumeText);
 
   const enhancedText = renderStructuredResume(document, DEFAULT_RESUME_TEMPLATE);
   const normalizedEnhanced = normalizeForMatch(enhancedText);
@@ -490,6 +483,19 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
   changes.push("Kept the summary candidate-focused (no target company name) and removed declaration/spacing noise without inventing facts.");
 
   return { enhancedText, changes, keywordsWoven };
+}
+
+function mergeEntries(original: import("./resumeStructure").ResumeEntry[], rewritten: import("./resumeStructure").ResumeEntry[]): import("./resumeStructure").ResumeEntry[] {
+  if (rewritten.length === 0) return original;
+  const out = rewritten.map((e) => ({ ...e, details: e.details.slice(), bullets: e.bullets.slice() }));
+  for (const entry of original) {
+    const key = normalizeForMatch([entry.title, ...entry.details].join(" ").slice(0, 80));
+    const found = out.find((e) => normalizeForMatch([e.title, ...e.details].join(" ").slice(0, 80)) === key || (key && normalizeForMatch([e.title, ...e.details].join(" ")).includes(key)));
+    if (!found) { out.push(entry); continue; }
+    for (const b of entry.bullets) { if (!found.bullets.some((x) => normalizeForMatch(x) === normalizeForMatch(b))) found.bullets.push(b); }
+    for (const d of entry.details) { if (!found.details.some((x) => normalizeForMatch(x) === normalizeForMatch(d))) found.details.push(d); }
+  }
+  return out;
 }
 
 function summaryBlock(text: string): string {
