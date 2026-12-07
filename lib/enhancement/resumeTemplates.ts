@@ -139,19 +139,25 @@ function cleanAdditionalLine(line: string): string {
 function normalizeAdditional(document: ResumeDocument): ResumeBlock[] {
   const blocks: ResumeBlock[] = [];
   for (const block of document.additional) {
-    const rawHeading = block.heading.trim().toUpperCase().replace(/\s*:?\s*$/, "");
+    const rawHeading = cleanAdditionalLine(block.heading.trim()).toUpperCase().replace(/\s*:?\s*$/, "");
     const heading = /LANGUAGE/.test(rawHeading) ? "LANGUAGES"
       : /HOBB|INTEREST|ACTIVIT/.test(rawHeading) ? "HOBBIES & INTERESTS"
+      : /COURSEWORK/.test(rawHeading) ? "COURSEWORK"
+      : /ADDITIONAL|PERSONAL|PROFILE|OTHER/.test(rawHeading) ? "ADDITIONAL INFORMATION"
       : rawHeading || "ADDITIONAL INFORMATION";
     const lines = block.lines.map((line) => cleanAdditionalLine(line.trim())).filter(Boolean);
     if (lines.length === 0) continue;
-    const existing = blocks.find((item) => item.heading === heading);
+    const targetHeading = (heading === "LANGUAGES" || heading === "HOBBIES & INTERESTS" || heading === "COURSEWORK" || heading === "ADDITIONAL INFORMATION") ? heading : "ADDITIONAL INFORMATION";
+    const finalLines = (targetHeading === "ADDITIONAL INFORMATION" && heading !== "ADDITIONAL INFORMATION")
+      ? [heading + ": " + lines.join(" | ")]
+      : lines;
+    const existing = blocks.find((item) => item.heading === targetHeading);
     if (existing) {
-      for (const line of lines) {
+      for (const line of finalLines) {
         if (!existing.lines.some((value: string) => value.toLowerCase() === line.toLowerCase())) existing.lines.push(line);
       }
     } else {
-      blocks.push({ heading, lines });
+      blocks.push({ heading: targetHeading, lines: finalLines });
     }
   }
   return blocks;
@@ -175,7 +181,7 @@ export function buildResumeSections(document: ResumeDocument, id: ResumeTemplate
     summary: { key: "summary", heading: "PROFESSIONAL SUMMARY", lines: document.summary.trim() ? [document.summary.trim()] : [] },
     education: { key: "education", heading: "EDUCATION", lines: education },
     skills: { key: "skills", heading: "SKILLS", lines: skills },
-    experienceProjects: { key: "experienceProjects", heading: "EXPERIENCE / PROJECTS / HACKATHONS", lines: practical },
+    experienceProjects: { key: "experienceProjects", heading: document.projectsHeading?.trim() || "EXPERIENCE / PROJECTS / HACKATHONS", lines: practical },
     certificationsAchievements: { key: "certificationsAchievements", heading: "CERTIFICATIONS & ACHIEVEMENTS", lines: certs },
     additional: { key: "additional", heading: "ADDITIONAL INFORMATION", lines: additionalLines },
   };

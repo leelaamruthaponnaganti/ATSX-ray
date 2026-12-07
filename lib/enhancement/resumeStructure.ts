@@ -375,21 +375,20 @@ function looksLikeContactLine(line: string): boolean {
 }
 
 function looksLikeLink(line: string): boolean {
-  return URL_RE.test(line) || /\b(linkedin|github|portfolio)\b/i.test(line);
+  return URL_RE.test(line) || /\b(linkedin|github|portfolio|behance|dribbble)\b/i.test(line);
 }
 
 function splitContactSegments(line: string): string[] {
   const cleaned = cleanOcrArtifacts(line);
   if (!cleaned) return [];
   if (EMAIL_RE.test(cleaned) || URL_RE.test(cleaned) || PHONE_RE.test(cleaned)) {
-    return cleaned
+    const parts = cleaned
       .split(/\s*[|•]\s*|\s{2,}/)
       .map((part) => cleanOcrArtifacts(part))
       .filter(Boolean);
+    return parts.length ? parts : [cleaned];
   }
-  if (/,/.test(cleaned) && /\b(india|usa|united states|uk|canada|australia|remote|city|[A-Z]{2}\b|\d{5,6})\b/i.test(cleaned) && cleaned.length <= 80) {
-    return [cleaned];
-  }
+  if (looksLikeLocationLine(cleaned)) return [cleaned.replace(/^(?:location|address|city|based in)\s*[:-]\s*/i, "").trim()];
   return [cleaned];
 }
 
@@ -403,19 +402,21 @@ function isPersonNameLine(line: string): boolean {
   const words = clean.split(/\s+/).filter(Boolean);
   if (words.length < 2 || words.length > 4) return false;
   if (!words.every((w) => /^[A-Za-z][A-Za-z'.-]*$/.test(w))) return false;
-  const lower = new Set(["resume","curriculum","vitae","profile","portfolio","engineer","developer","designer","manager","analyst"]);
-  if (words.some((w) => lower.has(w.toLowerCase()))) return false;
+  const blocked = new Set(["resume","curriculum","vitae","profile","portfolio","engineer","developer","designer","manager","analyst","scientist","specialist","consultant","architect","administrator","intern","associate","student","fresher","professional","summary","objective","skills","education","experience","projects","certifications","achievements","languages","hobbies","interests","contact","details"]);
+  if (words.some((w) => blocked.has(w.toLowerCase()))) return false;
+  if (ROLE_WORD.test(clean)) return false;
   const isAllCaps = words.every((w) => w === w.toUpperCase());
-  const isTitle = words.every((w) => /^[A-Z][a-z'.-]*$/.test(w) || /^[A-Z]{2,}$/.test(w));
+  const isTitle = words.every((w) => /^[A-Z][a-z'.-]*$/.test(w) || /^[A-Z]{2,3}$/.test(w));
   return isAllCaps || isTitle;
 }
 
 function looksLikeLocationLine(line: string): boolean {
-  const clean = cleanOcrArtifacts(line).trim();
-  if (!clean || clean.length > 70 || looksLikeContactLine(clean) || headingFor(clean)) return false;
+  const clean = cleanOcrArtifacts(line).replace(/^(?:location|address|city|based in)\s*[:-]\s*/i, "").trim();
+  if (!clean || clean.length > 80 || looksLikeContactLine(clean) || headingFor(clean)) return false;
   if (looksLikeEducationLine(clean) || looksLikeSkillLine(clean) || isPersonNameLine(clean)) return false;
-  if (/\b(india|united states|usa|uk|canada|australia|germany|singapore|uae|dubai|bengaluru|bangalore|mumbai|delhi|hyderabad|chennai|pune|kolkata|noida|gurgaon|remote)\b/i.test(clean)) return true;
-  if (/^[A-Za-z .'-]+,\s*[A-Za-z .'-]+(?:,\s*\d{5,6})?$/.test(clean) && !/\b(university|college|school|institute|project|company|pvt|ltd|inc)\b/i.test(clean)) return true;
+  if (/@/.test(clean) || /https?:|www\.|linkedin|github/i.test(clean)) return false;
+  if (/\b(india|united states|usa|uk|uae|canada|australia|germany|singapore|dubai|bengaluru|bangalore|mumbai|delhi|hyderabad|chennai|pune|kolkata|noida|gurgaon|gurugram|remote)\b/i.test(clean)) return true;
+  if (/^[A-Za-z .'-]+,\s*[A-Za-z .'-]+(?:,\s*[A-Za-z .'-]+)?(?:\s*-?\s*\d{5,6})?$/.test(clean) && !/\b(university|college|school|institute|project|company|pvt|ltd|inc|technologies|solutions)\b/i.test(clean)) return true;
   return false;
 }
 
@@ -437,9 +438,9 @@ export function extractCandidateHeader(text: string): string[] {
     const line = lines[i];
     const email = line.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
     if (email && !emails.some((e) => normalizeForMatch(e) === normalizeForMatch(email))) emails.push(email);
-    const urlMatches = line.match(/(?:https?:\/\/|www\.)[^\s|,]+|(?:linkedin\.com|github\.com)\/[^\s|,]+/ig) ?? [];
+    const urlMatches = line.match(/(?:https?:\/\/|www\.)[^\s|,]+|(?:linkedin\.com|github\.com)\/[^\s|,]+|(?:[a-z0-9-]+\.)?(?:portfolio|behance\.net|dribbble\.com|medium\.com)(?:\/[^\s|,]+)?/ig) ?? [];
     for (const url of urlMatches) {
-      const clean = url.replace(/[),.]+$/, "");
+      const clean = url.replace(/[),.;]+$/, "");
       if (!links.some((l) => normalizeForMatch(l) === normalizeForMatch(clean))) links.push(clean);
     }
     const phoneMatches = line.match(/(?:\+?\d[\d\s().-]{8,}\d)/g) ?? [];
@@ -477,7 +478,12 @@ export function extractCandidateHeader(text: string): string[] {
     if (fallback) bestName = cleanLine(fallback);
   }
 
-  const contactParts = [...phones.slice(0, 1), ...emails.slice(0, 1), ...locations.slice(0, 1), ...links.slice(0, 2)]
+  const orderedLinks = [
+    ...links.filter((l) => /linkedin\.com/i.test(l)),
+    ...links.filter((l) => /github\.com/i.test(l)),
+    ...links.filter((l) => !/linkedin\.com|github\.com/i.test(l)),
+  ];
+  const contactParts = [...phones.slice(0, 1), ...emails.slice(0, 1), ...locations.slice(0, 1), ...orderedLinks]
     .filter(Boolean)
     .filter((v, i, arr) => arr.findIndex((x) => normalizeForMatch(x) === normalizeForMatch(v)) === i);
 
@@ -652,21 +658,22 @@ export function parseStructuredResume(text: string): ResumeDocument {
 
   const cleanedAdditional: ResumeBlock[] = [];
   for (const block of document.additional) {
-    const heading = (block.heading || "ADDITIONAL INFORMATION").toUpperCase().replace(/\s*:?\s*$/, "").trim();
-    const safeHeading = /LANGUAGE|HOBB|INTEREST|ADDITIONAL|COURSEWORK|VOLUNTEER|ACTIVIT/.test(heading)
-      ? (/LANGUAGE/.test(heading) ? "LANGUAGES" : /HOBB|INTEREST|ACTIVIT/.test(heading) ? "HOBBIES & INTERESTS" : /COURSEWORK/.test(heading) ? "COURSEWORK" : "ADDITIONAL INFORMATION")
-      : null;
+    const rawHeading = (block.heading || "ADDITIONAL INFORMATION").toUpperCase().replace(/\s*:?\s*$/, "").trim();
+    const heading = /LANGUAGE/.test(rawHeading) ? "LANGUAGES"
+      : /HOBB|INTEREST|ACTIVIT/.test(rawHeading) ? "HOBBIES & INTERESTS"
+      : /COURSEWORK/.test(rawHeading) ? "COURSEWORK"
+      : /ADDITIONAL|PERSONAL|PROFILE|OTHER/.test(rawHeading) ? "ADDITIONAL INFORMATION"
+      : rawHeading || "ADDITIONAL INFORMATION";
     const lines: string[] = [];
     for (const raw of block.lines) {
       const line = cleanOcrArtifacts(raw).trim();
       if (!line || isNoiseLine(line)) continue;
       if (looksLikeContactLine(line) && !/\b(university|college|school|institute)\b/i.test(line)) { movedContacts.push(line); continue; }
       if (looksLikeEducationLine(line)) { addLines(document.education, [line]); continue; }
-      if (!safeHeading) continue;
       const cleaned = line.replace(/^(?:additional information|languages?|hobbies(?:\s*&\s*interests)?|interests|coursework)\s*[:-]\s*/i, "").trim();
       if (cleaned) lines.push(cleaned);
     }
-    if (safeHeading && lines.length) cleanedAdditional.push({ heading: safeHeading, lines });
+    if (lines.length) cleanedAdditional.push({ heading, lines });
   }
   // merge duplicate additional headings
   document.additional = [];
@@ -746,16 +753,20 @@ export function ensureResumeCompleteness(document: ResumeDocument, rawText: stri
         const k = normalizeLoose(seg);
         if (!k || headerBlob.includes(k)) continue;
         // add missing contact/location to header contact line
-        if (/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(seg) || /(?:\+?\d[\d\s().-]{8,}\d)/.test(seg) || looksLikeLink(seg) || looksLikeLocationLine(seg)) {
-          if (document.header.length === 0) document.header.push(seg);
-          else if (document.header.length === 1) document.header.push(seg);
-          else document.header[1] = document.header[1] + " | " + seg;
+        if (/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i.test(seg) || /(?:\+?\d[\d\s().-]{8,}\d)/.test(seg) || looksLikeLink(seg) || looksLikeLocationLine(seg)) {
+          if (document.header.length === 0) { document.header.push(seg); }
+          else if (document.header.length === 1) { document.header.push(seg); }
+          else if (!normalizeForMatch(document.header[1]).includes(k)) { document.header[1] = document.header[1] + " | " + seg; }
         }
       }
       continue;
     }
     if (document.header[0] && normalizeLoose(document.header[0]) === normalizeLoose(line)) continue;
-    if (isPersonNameLine(line) && document.header[0] && normalizeLoose(line) === normalizeLoose(document.header[0])) continue;
+    if (document.header[0] && isPersonNameLine(line)) {
+      const nameKey = normalizeLoose(document.header[0]);
+      const lineKey = normalizeLoose(line);
+      if (nameKey === lineKey || nameKey.includes(lineKey) || lineKey.includes(nameKey)) continue;
+    }
     if (documentContainsLine(document, line)) continue;
 
     // Route uncaptured real content to the right section.
