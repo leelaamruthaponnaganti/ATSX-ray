@@ -402,9 +402,14 @@ function isPersonNameLine(line: string): boolean {
   const words = clean.split(/\s+/).filter(Boolean);
   if (words.length < 2 || words.length > 4) return false;
   if (!words.every((w) => /^[A-Za-z][A-Za-z'.-]*$/.test(w))) return false;
-  const blocked = new Set(["resume","curriculum","vitae","profile","portfolio","engineer","developer","designer","manager","analyst","scientist","specialist","consultant","architect","administrator","intern","associate","student","fresher","professional","summary","objective","skills","education","experience","projects","certifications","achievements","languages","hobbies","interests","contact","details"]);
+  const blocked = new Set(["resume","curriculum","vitae","profile","portfolio","engineer","developer","designer","manager","analyst","scientist","specialist","consultant","architect","administrator","intern","associate","student","fresher","professional","summary","objective","skills","education","experience","projects","certifications","achievements","languages","hobbies","interests","contact","details","technical","personal","soft","hard","strengths","declaration","name","phone","email","address","location","linkedin","github"]);
   if (words.some((w) => blocked.has(w.toLowerCase()))) return false;
   if (ROLE_WORD.test(clean)) return false;
+  const lowerLine = clean.toLowerCase();
+  const softSkillPhrases = ["time management","problem solving","critical thinking","communication skills","team work","teamwork","decision making","work ethic","self motivated","quick learner","public speaking","active listening","attention to detail","customer service","leadership skills","interpersonal skills","creative thinking","conflict resolution","stress management","project management"];
+  if (softSkillPhrases.includes(lowerLine)) return false;
+  // reject lines that are clearly section/label-like skill phrases (2-3 generic words)
+  if (/\b(management|solving|thinking|communication|leadership|teamwork|collaboration|adaptability|creativity|punctuality|honesty|integrity|negotiation|motivation|initiative)\b/i.test(lowerLine) && words.length <= 3) return false;
   const isAllCaps = words.every((w) => w === w.toUpperCase());
   const isTitle = words.every((w) => /^[A-Z][a-z'.-]*$/.test(w) || /^[A-Z]{2,3}$/.test(w));
   return isAllCaps || isTitle;

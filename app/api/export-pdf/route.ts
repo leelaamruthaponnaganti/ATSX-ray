@@ -100,11 +100,13 @@ function layoutDocument(document: ResumeDocument, templateId: ResumeTemplateId):
     }
   };
   const yPos = () => y - page * pageH;
-  const push = (text: string, opts: { x?: number; size: number; font: FontKey; leading: number; indent?: number; maxWidth?: number }) => {
+  const push = (text: string, opts: { x?: number; size: number; font: FontKey; leading: number; indent?: number; maxWidth?: number; align?: "left" | "center" }) => {
     const maxWidth = (opts.maxWidth ?? contentW) - (opts.indent ?? 0);
     for (const wrapped of wrapText(text, opts.size, Math.max(80, maxWidth))) {
       ensure(opts.leading);
-      lines.push({ text: wrapped, x: (opts.x ?? marginX) + (opts.indent ?? 0), y: yPos(), size: opts.size, font: opts.font });
+      const baseX = (opts.x ?? marginX) + (opts.indent ?? 0);
+      const x = opts.align === "center" ? Math.max(marginX, marginX + (contentW - approxWidth(wrapped, opts.size)) / 2) : baseX;
+      lines.push({ text: wrapped, x, y: yPos(), size: opts.size, font: opts.font });
       y -= opts.leading;
     }
   };
@@ -117,8 +119,8 @@ function layoutDocument(document: ResumeDocument, templateId: ResumeTemplateId):
   for (const section of sections) {
     if (section.key === "header") {
       const [name, ...rest] = section.lines;
-      if (name) push(name.toUpperCase(), { size: 18, font: "bold", leading: 22 });
-      if (rest.length) push(rest.join(" | "), { size: 10, font: "regular", leading: 13 });
+      if (name) push(name.toUpperCase(), { size: 18, font: "bold", leading: 22, align: "center" });
+      if (rest.length) push(rest.join(" | "), { size: 10, font: "regular", leading: 13, align: "center" });
       rule();
       y -= 2;
       continue;

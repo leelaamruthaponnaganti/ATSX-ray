@@ -53,7 +53,7 @@ export function TailoredResumePreview({
           if (section.key === "header") {
             const [name, ...rest] = section.lines;
             return (
-              <div key={section.key} className={`border-b pb-3 ${style.rule}`}>
+              <div key={section.key} className={`border-b pb-3 text-center ${style.rule}`}>
                 {name ? <div className={style.name}>{name}</div> : null}
                 {rest.length ? <div className={`mt-1 ${style.meta}`}>{rest.join(" | ")}</div> : null}
               </div>
