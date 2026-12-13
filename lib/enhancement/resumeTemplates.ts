@@ -1,4 +1,4 @@
-import type { ResumeBlock, ResumeDocument, ResumeEntry, ResumeSkillGroup } from "./resumeStructure.ts";
+import { isDateOnlyLine, splitResumeHeader, type ResumeBlock, type ResumeDocument, type ResumeEntry, type ResumeSkillGroup } from "./resumeStructure.ts";
 
 export type ResumeTemplateId = "classic-ats" | "modern-clean" | "fresher-entry";
 
@@ -17,8 +17,42 @@ export interface ResumeTemplateDefinition {
   description: string;
   order: ResumeSectionKey[];
   compactDetails: boolean;
-  maxBullets: number;
-  maxSkillsPerGroup: number;
+}
+
+export interface InlineRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+}
+
+/** Parse the sample's **bold** / *italic* markers without dropping the text. */
+export function parseInlineRuns(value: string): InlineRun[] {
+  const runs: InlineRun[] = [];
+  const pattern = /(\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  let lastIndex = 0;
+  for (const match of value.matchAll(pattern)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) runs.push({ text: value.slice(lastIndex, index) });
+    const token = match[0];
+    if (token.startsWith("**")) runs.push({ text: token.slice(2, -2), bold: true });
+    else runs.push({ text: token.slice(1, -1), italic: true });
+    lastIndex = index + token.length;
+  }
+  if (lastIndex < value.length) runs.push({ text: value.slice(lastIndex) });
+  return runs.length ? runs : [{ text: value }];
+}
+
+export function stripInlineFormatting(value: string): string {
+  return parseInlineRuns(value).map((run) => run.text).join("");
+}
+
+/** Split "Title | Date" and "Role | 2022 - Present" into clean, renderable groups. */
+export function splitTitleDate(value: string): { title: string; date: string } | null {
+  const match = /^(.*\S)\s*\|\s*([^|]+)$/.exec(value.trim());
+  if (!match) return null;
+  const date = match[2].trim();
+  if (!isDateOnlyLine(date)) return null;
+  return { title: match[1].trim(), date };
 }
 
 export interface ResumeRenderedSection {
@@ -35,8 +69,6 @@ export const RESUME_TEMPLATES: ResumeTemplateDefinition[] = [
     description: "Traditional single-column ATS layout with clear section spacing.",
     order: ["header", "summary", "education", "skills", "experienceProjects", "certificationsAchievements", "additional"],
     compactDetails: false,
-    maxBullets: 5,
-    maxSkillsPerGroup: 12,
   },
   {
     id: "modern-clean",
@@ -44,8 +76,6 @@ export const RESUME_TEMPLATES: ResumeTemplateDefinition[] = [
     description: "Same strict ATS order with tighter, modern spacing.",
     order: ["header", "summary", "education", "skills", "experienceProjects", "certificationsAchievements", "additional"],
     compactDetails: true,
-    maxBullets: 5,
-    maxSkillsPerGroup: 14,
   },
   {
     id: "fresher-entry",
@@ -53,8 +83,6 @@ export const RESUME_TEMPLATES: ResumeTemplateDefinition[] = [
     description: "Early-career emphasis while keeping the required professional section order.",
     order: ["header", "summary", "education", "skills", "experienceProjects", "certificationsAchievements", "additional"],
     compactDetails: true,
-    maxBullets: 4,
-    maxSkillsPerGroup: 14,
   },
 ];
 
@@ -70,7 +98,7 @@ function templateFor(id: ResumeTemplateId): ResumeTemplateDefinition {
 
 const SKILL_LINE_LIMIT = 160;
 
-function wrappedSkillGroups(group: ResumeSkillGroup, maxPerGroup: number): ResumeSkillGroup[] {
+function wrappedSkillGroups(group: ResumeSkillGroup): ResumeSkillGroup[] {
   const wrapped: ResumeSkillGroup[] = [];
   let label = group.label;
   let items: string[] = [];
@@ -80,7 +108,7 @@ function wrappedSkillGroups(group: ResumeSkillGroup, maxPerGroup: number): Resum
     items = [];
   };
 
-  for (const item of group.items.slice(0, maxPerGroup)) {
+  for (const item of group.items) {
     const candidate = `${label}: ${[...items, item].join(", ")}`;
     if (items.length > 0 && candidate.length > SKILL_LINE_LIMIT) {
       flush();
@@ -92,19 +120,19 @@ function wrappedSkillGroups(group: ResumeSkillGroup, maxPerGroup: number): Resum
   return wrapped;
 }
 
-function renderSkills(groups: ResumeSkillGroup[], maxPerGroup: number): string[] {
+function renderSkills(groups: ResumeSkillGroup[]): string[] {
   return groups
-    .flatMap((group) => wrappedSkillGroups(group, maxPerGroup))
+    .flatMap(wrappedSkillGroups)
     .map((group) => (group.items.length > 0 ? `${group.label}: ${group.items.join(", ")}` : ""))
     .filter(Boolean);
 }
 
-function entryLines(entry: ResumeEntry, compactDetails: boolean, maxBullets: number): string[] {
+function entryLines(entry: ResumeEntry, compactDetails: boolean): string[] {
   const lines: string[] = [];
   const context = [entry.title, ...entry.details].map((value) => value.trim()).filter(Boolean);
 
   if (context.length === 0) {
-    lines.push(...entry.bullets.slice(0, maxBullets).map((bullet) => `- ${bullet}`));
+    lines.push(...entry.bullets.map((bullet) => `- ${bullet}`));
     return lines;
   }
 
@@ -114,14 +142,14 @@ function entryLines(entry: ResumeEntry, compactDetails: boolean, maxBullets: num
     lines.push(...context);
   }
 
-  lines.push(...entry.bullets.slice(0, maxBullets).map((bullet) => `- ${bullet}`));
+  lines.push(...entry.bullets.map((bullet) => `- ${bullet}`));
   return lines;
 }
 
-function renderEntries(entries: ResumeEntry[], compactDetails: boolean, maxBullets: number): string[] {
+function renderEntries(entries: ResumeEntry[], compactDetails: boolean): string[] {
   const lines: string[] = [];
   entries.forEach((entry, index) => {
-    const rendered = entryLines(entry, compactDetails, maxBullets);
+    const rendered = entryLines(entry, compactDetails);
     if (rendered.length === 0) return;
     if (index > 0) lines.push("");
     lines.push(...rendered);
@@ -138,46 +166,47 @@ function cleanAdditionalLine(line: string): string {
 
 function normalizeAdditional(document: ResumeDocument): ResumeBlock[] {
   const blocks: ResumeBlock[] = [];
+  const add = (heading: string, lines: string[]) => {
+    const existing = blocks.find((item) => item.heading === heading);
+    if (!existing) {
+      blocks.push({ heading, lines });
+      return;
+    }
+    for (const line of lines) {
+      if (!existing.lines.some((value) => value.toLowerCase() === line.toLowerCase())) existing.lines.push(line);
+    }
+  };
+
   for (const block of document.additional) {
     const rawHeading = cleanAdditionalLine(block.heading.trim()).toUpperCase().replace(/\s*:?\s*$/, "");
-    const heading = /LANGUAGE/.test(rawHeading) ? "LANGUAGES"
-      : /HOBB|INTEREST|ACTIVIT/.test(rawHeading) ? "HOBBIES & INTERESTS"
-      : /COURSEWORK/.test(rawHeading) ? "COURSEWORK"
-      : /ADDITIONAL|PERSONAL|PROFILE|OTHER/.test(rawHeading) ? "ADDITIONAL INFORMATION"
-      : rawHeading || "ADDITIONAL INFORMATION";
     const lines = block.lines.map((line) => cleanAdditionalLine(line.trim())).filter(Boolean);
     if (lines.length === 0) continue;
-    const targetHeading = (heading === "LANGUAGES" || heading === "HOBBIES & INTERESTS" || heading === "COURSEWORK" || heading === "ADDITIONAL INFORMATION") ? heading : "ADDITIONAL INFORMATION";
-    const finalLines = (targetHeading === "ADDITIONAL INFORMATION" && heading !== "ADDITIONAL INFORMATION")
-      ? [heading + ": " + lines.join(" | ")]
-      : lines;
-    const existing = blocks.find((item) => item.heading === targetHeading);
-    if (existing) {
-      for (const line of finalLines) {
-        if (!existing.lines.some((value: string) => value.toLowerCase() === line.toLowerCase())) existing.lines.push(line);
-      }
-    } else {
-      blocks.push({ heading: targetHeading, lines: finalLines });
-    }
+    if (/LANGUAGE/.test(rawHeading)) add("LANGUAGES", lines);
+    else if (/HOBB|INTEREST|ACTIVIT/.test(rawHeading)) add("HOBBIES & INTERESTS", lines);
+    else if (/COURSEWORK/.test(rawHeading)) add("COURSEWORK", lines);
+    else if (!rawHeading || /ADDITIONAL|PERSONAL|PROFILE|OTHER|MISC/.test(rawHeading)) add("ADDITIONAL INFORMATION", lines);
+    else add("ADDITIONAL INFORMATION", [`${rawHeading}: ${lines.join(" | ")}`]);
   }
   return blocks;
 }
 
 export function buildResumeSections(document: ResumeDocument, id: ResumeTemplateId = DEFAULT_RESUME_TEMPLATE): ResumeRenderedSection[] {
   const template = templateFor(id);
+  const header = splitResumeHeader(document.header);
   const education = document.education.map((line) => line.trim()).filter(Boolean);
-  const skills = renderSkills(document.skills, template.maxSkillsPerGroup);
-  const practical = renderEntries([...document.experience, ...document.projects], template.compactDetails, template.maxBullets);
-  const certs = document.certifications.map((line) => line.trim()).filter(Boolean).map((line)=> line.startsWith('- ') ? line : line);
+  const skills = renderSkills(document.skills);
+  const practical = renderEntries([...document.experience, ...document.projects], template.compactDetails);
+  const certs = document.certifications.map((line) => line.trim()).filter(Boolean);
   const additionalBlocks = normalizeAdditional(document);
   const additionalLines: string[] = [];
   additionalBlocks.forEach((block, index) => {
     if (index > 0) additionalLines.push("");
-    additionalLines.push(`${block.heading}: ${block.lines.join(" | ")}`);
+    if (block.heading === "ADDITIONAL INFORMATION") additionalLines.push(block.lines.join(" | "));
+    else additionalLines.push(`${block.heading}: ${block.lines.join(", ")}`);
   });
 
   const byKey: Record<ResumeSectionKey, ResumeRenderedSection> = {
-    header: { key: "header", lines: document.header.map((line) => line.trim()).filter(Boolean) },
+    header: { key: "header", lines: [...(header.name ? [header.name] : []), ...(header.contact ? [header.contact] : [])] },
     summary: { key: "summary", heading: "PROFESSIONAL SUMMARY", lines: document.summary.trim() ? [document.summary.trim()] : [] },
     education: { key: "education", heading: "EDUCATION", lines: education },
     skills: { key: "skills", heading: "SKILLS", lines: skills },
@@ -186,7 +215,11 @@ export function buildResumeSections(document: ResumeDocument, id: ResumeTemplate
     additional: { key: "additional", heading: "ADDITIONAL INFORMATION", lines: additionalLines },
   };
 
-  return template.order.map((key) => byKey[key]).filter((section) => section.lines.length > 0);
+  return template.order
+    .map((key) => byKey[key])
+    .filter((section) => section.lines.length > 0)
+    // Markdown emphasis from pasted/LLM text must never leak into the preview or exports.
+    .map((section) => ({ ...section, lines: section.lines.map(stripInlineFormatting) }));
 }
 
 export function renderStructuredResume(document: ResumeDocument, id: ResumeTemplateId = DEFAULT_RESUME_TEMPLATE): string {

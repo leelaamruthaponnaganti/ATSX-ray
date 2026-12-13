@@ -1,8 +1,8 @@
 "use client";
 
 import type { ResumeTemplateId } from "@/lib/enhancement/resumeTemplates";
-import { buildResumeSections } from "@/lib/enhancement/resumeTemplates";
-import { parseStructuredResume } from "@/lib/enhancement/resumeStructure";
+import { buildResumeSections, splitTitleDate } from "@/lib/enhancement/resumeTemplates";
+import { parseStructuredResume, splitResumeHeader } from "@/lib/enhancement/resumeStructure";
 
 const PREVIEW_STYLES: Record<ResumeTemplateId, { outer: string; name: string; heading: string; body: string; rule: string; meta: string }> = {
   "classic-ats": {
@@ -51,11 +51,11 @@ export function TailoredResumePreview({
       <div className="min-h-[420px] space-y-4 px-7 py-7 sm:px-8" style={{ fontFamily: '"Times New Roman", Times, serif' }}>
         {sections.map((section) => {
           if (section.key === "header") {
-            const [name, ...rest] = section.lines;
+            const centered = splitResumeHeader(section.lines);
             return (
               <div key={section.key} className={`border-b pb-3 text-center ${style.rule}`}>
-                {name ? <div className={style.name}>{name}</div> : null}
-                {rest.length ? <div className={`mt-1 ${style.meta}`}>{rest.join(" | ")}</div> : null}
+                {centered.name ? <div className={style.name}>{centered.name}</div> : null}
+                {centered.contact ? <div className={`mt-1 ${style.meta}`}>{centered.contact}</div> : null}
               </div>
             );
           }
@@ -70,6 +70,15 @@ export function TailoredResumePreview({
                       <div key={`${section.key}-${index}`} className="flex gap-2 pl-1">
                         <span className="mt-[2px] text-slate-700">•</span>
                         <span>{line.slice(2)}</span>
+                      </div>
+                    );
+                  }
+                  const dated = splitTitleDate(line);
+                  if (dated) {
+                    return (
+                      <div key={`${section.key}-${index}`} className="flex items-baseline justify-between gap-3">
+                        <span>{dated.title}</span>
+                        <span className="shrink-0">{dated.date}</span>
                       </div>
                     );
                   }

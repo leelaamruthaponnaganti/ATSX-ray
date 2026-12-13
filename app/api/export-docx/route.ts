@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { AlignmentType, BorderStyle, Document, HeadingLevel, Packer, Paragraph, TextRun } from "docx";
 import { jsonError, methodNotAllowed, readJsonBody, withApiErrors } from "@/lib/api/response";
-import { parseStructuredResume, type ResumeDocument } from "@/lib/enhancement/resumeStructure";
+import { parseStructuredResume, splitResumeHeader, type ResumeDocument } from "@/lib/enhancement/resumeStructure";
 import { buildResumeSections, isResumeTemplateId, type ResumeTemplateId } from "@/lib/enhancement/resumeTemplates";
 
 export const runtime = "nodejs";
@@ -40,19 +40,19 @@ function paragraphsForDocument(document: ResumeDocument, templateId: ResumeTempl
 
   for (const section of sections) {
     if (section.key === "header") {
-      const [name, ...rest] = section.lines;
-      if (name) {
+      const header = splitResumeHeader(section.lines);
+      if (header.name) {
         paragraphs.push(new Paragraph({
           alignment: AlignmentType.CENTER,
           spacing: { after: 60 },
-          children: [new TextRun({ text: name, bold: true, size: 36, font: FONT })],
+          children: [new TextRun({ text: header.name, bold: true, size: 36, font: FONT })],
         }));
       }
       paragraphs.push(new Paragraph({
         alignment: AlignmentType.CENTER,
         spacing: { after: 180 },
         border: { bottom: RULE },
-        children: [new TextRun({ text: rest.join(" | "), size: 20, color: "444444", font: FONT })],
+        children: [new TextRun({ text: header.contact, size: 20, color: "444444", font: FONT })],
       }));
       continue;
     }

@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { jsonError, methodNotAllowed, readJsonBody, withApiErrors } from "@/lib/api/response";
-import { parseStructuredResume, type ResumeDocument } from "@/lib/enhancement/resumeStructure";
+import { parseStructuredResume, splitResumeHeader, type ResumeDocument } from "@/lib/enhancement/resumeStructure";
 import { buildResumeSections, isResumeTemplateId, type ResumeTemplateId } from "@/lib/enhancement/resumeTemplates";
 
 export const runtime = "nodejs";
@@ -118,9 +118,9 @@ function layoutDocument(document: ResumeDocument, templateId: ResumeTemplateId):
 
   for (const section of sections) {
     if (section.key === "header") {
-      const [name, ...rest] = section.lines;
-      if (name) push(name.toUpperCase(), { size: 18, font: "bold", leading: 22, align: "center" });
-      if (rest.length) push(rest.join(" | "), { size: 10, font: "regular", leading: 13, align: "center" });
+      const header = splitResumeHeader(section.lines);
+      if (header.name) push(header.name.toUpperCase(), { size: 18, font: "bold", leading: 22, align: "center" });
+      if (header.contact) push(header.contact, { size: 10, font: "regular", leading: 13, align: "center" });
       rule();
       y -= 2;
       continue;
