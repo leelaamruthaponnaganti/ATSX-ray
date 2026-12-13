@@ -30,33 +30,28 @@ export const PRACTICAL_SECTIONS: ReadonlySet<ResumeSectionName> = new Set([
 const HEADINGS: { name: ResumeSectionName; pattern: RegExp }[] = [
   {
     name: "summary",
-    pattern: /^(?:professional\s+)?(?:summary|profile|objective|career objective|personal statement|about(?: me)?)\b/i,
+    pattern: /^(?:professional\s+)?(?:summary|profile|objective|about me)\b/i,
   },
-  { name: "personalSkills", pattern: /^(?:personal|soft)\s+skills?\b/i },
+  { name: "personalSkills", pattern: /^personal\s+skills?\b/i },
   {
     name: "skills",
-    pattern: /^(?:(?:technical|core|key|computer|professional|soft|hard|job)\s+)?(?:skills?|technologies|competencies|toolkit|tools?)\b/i,
+    pattern: /^(?:technical\s+|core\s+|key\s+|computer\s+)?(?:skills?|technologies|competencies|toolkit)\b/i,
   },
   {
     name: "experience",
-    pattern: /^(?:(?:professional|work|relevant|employment|intern(?:ship)?)\s+)?(?:experience|employment history|work history|career history|professional background|internship|internships)\b/i,
+    pattern: /^(?:(?:professional|work|relevant|employment|intern(?:ship)?)\s+)?(?:experience|employment history|work history|internship|internships)\b/i,
   },
   { name: "projects", pattern: /^(?:personal\s+|selected\s+|academic\s+)?projects?\b/i },
-  { name: "achievements", pattern: /^(?:key\s+|notable\s+)?(?:achievements?|awards?|honou?rs?|accomplishments?)\b/i },
+  { name: "achievements", pattern: /^(?:key\s+|notable\s+)?achievements?\b/i },
   { name: "hackathons", pattern: /^hackathons?\b/i },
   { name: "coursework", pattern: /^(?:relevant\s+)?course\s?work\b/i },
-  { name: "education", pattern: /^(?:education|academic background|qualifications|educational qualifications)\b/i },
-  { name: "certifications", pattern: /^(?:certifications?|certificates?|licenses?|courses?|training)\b/i },
-  // These sections must end the previous section instead of bleeding into Skills/Education.
-  { name: "other", pattern: /^(?:languages?(?: known)?|hobbies?|interests?|activities|additional (?:information|details|info)|personal (?:details|information)|declaration)\b/i },
+  { name: "education", pattern: /^(?:education|academic background|qualifications)\b/i },
+  { name: "certifications", pattern: /^(?:certifications?|licenses?|courses?)\b/i },
 ];
 
 function detectHeading(line: string): { name: ResumeSectionName; heading: string } | null {
   const clean = line.trim().replace(/^[#*\s]+/, "").trim();
   if (!clean || clean.length > 80) return null;
-  // "Soft Skills: Communication, Teamwork" is a content line, not a bare heading.
-  const colon = clean.indexOf(":");
-  if (colon > 0 && clean.slice(colon + 1).trim().length > 0) return null;
   if (/^[-•*●▪◦\d]+[.)]?\s/.test(clean)) return null;
   for (const heading of HEADINGS) {
     if (heading.pattern.test(clean)) return { name: heading.name, heading: clean };

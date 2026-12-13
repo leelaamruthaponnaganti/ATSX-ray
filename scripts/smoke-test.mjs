@@ -628,6 +628,39 @@ async function run() {
     docxSource.includes('Times New Roman') && docxSource.includes('border: { bottom: RULE }') && pdfSource.includes('Times-Roman') && pdfSource.includes('__RULE__'),
     "Times + rule lines"
   );
+  const commerceResume = `Riya Menon
+riya@example.com | +91 98765 43210 | Kochi, India
+
+EDUCATION
+MBA (Finance), 2023
+B.Com (Hons), 2021
+BBA, 2019
+Diploma in Business Analytics, 2018
+Higher Secondary (12th), 2016
+Secondary School (10th), 2014
+
+SKILLS
+Technical: Excel, SQL`;
+
+  const commerceRes = await postJson("/api/enhance", {
+    resumeText: commerceResume,
+    jobDescription: "We need a business analyst with Excel, SQL and reporting skills.",
+    targetRole: "Business Analyst",
+    targetCompany: "Analytics Corp",
+    experienceLevel: "Fresher / Graduate",
+    missingKeywords: ["Excel", "SQL"],
+  });
+  const commerceData = await safeJson(commerceRes);
+  const commerceText = commerceData?.enhancedText ?? "";
+  const commerceDegrees = ["MBA", "B.Com", "BBA", "Diploma", "12th", "10th"];
+  report(
+    "Education is dynamic — no degree assumed or injected",
+    commerceRes.status === 200 &&
+      commerceDegrees.every((degree) => commerceText.includes(degree)) &&
+      !/bca/i.test(commerceText) &&
+      !/analytics corp/i.test(commerceText),
+    `kept ${commerceDegrees.filter((degree) => commerceText.includes(degree)).length}/${commerceDegrees.length} degrees, no BCA, no company-as-employer`
+  );
   report(
     "Tailored output has no malformed ++ token",
     !/\+\+/.test(tailoredText || ""),

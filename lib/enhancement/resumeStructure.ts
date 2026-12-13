@@ -121,6 +121,10 @@ function cleanOcrArtifacts(value: string): string {
       .replace(/\bB\s*\.\s*Sc\b/gi, "B.Sc")
       .replace(/\bB\s*\.\s*C\s*\.\s*A\b/gi, "BCA")
       .replace(/\bM\s*\.\s*C\s*\.\s*A\b/gi, "MCA")
+      .replace(/\bB\s*\.\s*Com\b/gi, "B.Com")
+      .replace(/\bM\s*\.\s*Com\b/gi, "M.Com")
+      .replace(/\bB\s*\.\s*B\s*\.\s*A\b/gi, "BBA")
+      .replace(/\bM\s*\.\s*B\s*\.\s*A\b/gi, "MBA")
       .replace(/\b(\d{1,3})\s*%\b/g, "$1%")
       .replace(/\b(\d{1,2})\s*\/\s*(\d{4})\b/g, "$1/$2")
       .replace(/\b((?:19|20)\d{2})\s*[-–]\s*((?:19|20)\d{2}|Present|Current)\b/gi, "$1 - $2")
@@ -143,14 +147,28 @@ function cleanSummaryText(value: string): string {
   return limited.slice(0, 520).trim();
 }
 
+// Degrees are matched generically so no qualification is assumed or preferred.
+const DEGREE_ALTERNATION = String.raw`b\.?\s?tech|m\.?\s?tech|b\.?\s?sc|m\.?\s?sc|b\.?\s?com|m\.?\s?com|b\.?\s?ca|m\.?\s?ca|b\.?\s?ed|m\.?\s?ed|b\.?\s?pharm|m\.?\s?pharm|b\.?\s?arch|m\.?\s?arch|bba|mba|pgdm|pgdba|bachelor|master|diploma|b\.\s?e|m\.\s?e|b\.\s?a|m\.\s?a`;
+const EDUCATION_WORDS = new RegExp(
+  String.raw`\b(?:${DEGREE_ALTERNATION}|intermediate|12th|xii|hsc|higher secondary|secondary|10th|x|ssc|cbse|icse|matric|university|college|school|institute|cgpa|gpa|percentage|board)\b`,
+  "i",
+);
+
 function looksLikeEducationLine(line: string): boolean {
   const clean = cleanOcrArtifacts(line);
   if (!clean || looksLikeContactLine(clean)) return false;
-  if (/\b(b\.?tech|b\.?e\.?|b\.?sc|m\.?sc|bca|mca|bachelor|master|diploma|intermediate|12th|xii|hsc|higher secondary|secondary|10th|x\b|ssc|cbse|icse|matric|university|college|school|institute|cgpa|gpa|percentage|board)\b/i.test(clean)) {
-    // Prose such as "Final-year B.Tech student who builds web apps" is a summary, not an education record.
-    return /\b(19|20)\d{2}\b|\b(10th|12th|xii|x\b|ssc|hsc|intermediate|secondary|cgpa|gpa|percentage|board)\b/i.test(clean);
-  }
-  return false;
+  if (!EDUCATION_WORDS.test(clean)) return false;
+  // Prose such as "Final-year B.Tech student who builds web apps" is a summary, not an education record.
+  return /\b(19|20)\d{2}\b|\b(10th|12th|xii|x\b|ssc|hsc|intermediate|secondary|cgpa|gpa|percentage|board)\b/i.test(clean);
+}
+
+function isInstitutionLine(line: string): boolean {
+  const clean = cleanOcrArtifacts(line);
+  if (!clean || clean.length > 120) return false;
+  if (looksLikeContactLine(clean) || isDeclarationLine(clean)) return false;
+  if (!/\b(university|college|school|institute|academy|polytechnic)\b/i.test(clean)) return false;
+  // "Final-year B.Tech student at XYZ College" is prose, not an education record.
+  return !/\b(?:student|final[- ]year|pursuing|aspiring|seeking|looking for)\b/i.test(clean);
 }
 
 function looksLikeSkillLine(line: string): boolean {
@@ -350,7 +368,6 @@ export function entriesFromLines(lines: string[]): ResumeEntry[] {
     .filter((entry) => entry.title || entry.details.length > 0 || entry.bullets.length > 0);
 }
 
-const EDUCATION_WORDS = /\b(b\.?tech|b\.?e\.?|b\.?sc|m\.?sc|bca|mca|bachelor|master|diploma|intermediate|12th|xii|hsc|higher secondary|secondary|10th|ssc|university|college|school|institute|cgpa|gpa)\b/i;
 const HAS_DATE = /\b(?:19|20)\d{2}\b|\b(?:present|current|ongoing)\b/i;
 
 function dateContext(line: string): { parts: string[]; dateIndex: number } | null {
@@ -576,6 +593,8 @@ function isPersonNameLine(line: string): boolean {
 function looksLikeLocationLine(line: string): boolean {
   const clean = cleanOcrArtifacts(line).replace(/^(?:location|address|city|based in)\s*[:-]\s*/i, "").trim();
   if (!clean || clean.length > 80 || looksLikeContactLine(clean) || headingFor(clean)) return false;
+  // A university/college line is education, never the candidate's city.
+  if (/\b(university|college|school|institute|academy|polytechnic)\b/i.test(clean)) return false;
   // "Remote | 2022 - Present" is an experience date context, not the candidate's location.
   if (isDateOnlyLine(clean) || /\b(?:19|20)\d{2}\b/.test(clean)) return false;
   if (looksLikeEducationLine(clean) || looksLikeSkillLine(clean) || isPersonNameLine(clean)) return false;
@@ -717,6 +736,15 @@ export function parseStructuredResume(text: string): ResumeDocument {
     for (const line of remaining) {
       if (isDeclarationLine(line) || looksLikeContactLine(line)) continue;
       if (looksLikeEducationLine(line)) { addLines(document.education, [line]); continue; }
+      if (isInstitutionLine(line)) {
+        const previous = document.education[document.education.length - 1];
+        if (previous && /(?:19|20)\d{2}/.test(previous) && !/\b(university|college|school|institute)\b/i.test(previous)) {
+          document.education[document.education.length - 1] = `${previous} | ${line}`;
+        } else {
+          addLines(document.education, [line]);
+        }
+        continue;
+      }
       if (looksLikeCertificationLine(line)) { addLines(document.certifications, [line]); continue; }
       if (looksLikeProjectOrExperienceLine(line)) { document.projects.push(...entriesFromLines([line])); continue; }
       if (looksLikeSkillLine(line)) { document.skills = mergeSkillGroups([...document.skills, ...parseSkillGroups(line, "Technical")]); continue; }
@@ -733,9 +761,9 @@ export function parseStructuredResume(text: string): ResumeDocument {
     }
     document.summary = cleanSummaryText(summaryLines.join(" "));
     if (unclassified.length > 0) {
-      const edu = unclassified.filter(looksLikeEducationLine);
+      const edu = unclassified.filter((l) => looksLikeEducationLine(l) || isInstitutionLine(l));
       const certs = unclassified.filter((l) => looksLikeCertificationLine(l) && !looksLikeEducationLine(l));
-      const rest = unclassified.filter((l) => !looksLikeEducationLine(l) && !looksLikeCertificationLine(l) && !looksLikeContactLine(l));
+      const rest = unclassified.filter((l) => !looksLikeEducationLine(l) && !isInstitutionLine(l) && !looksLikeCertificationLine(l) && !looksLikeContactLine(l));
       if (edu.length) addLines(document.education, edu);
       if (certs.length) addLines(document.certifications, certs);
       if (rest.length) document.additional.push({ heading: "ADDITIONAL INFORMATION", lines: rest });
@@ -856,7 +884,7 @@ export function parseStructuredResume(text: string): ResumeDocument {
       const line = cleanOcrArtifacts(raw).trim();
       if (!line || isNoiseLine(line)) continue;
       if (looksLikeContactLine(line) && !/\b(university|college|school|institute)\b/i.test(line)) { movedContacts.push(line); continue; }
-      if (looksLikeEducationLine(line)) { addLines(document.education, [line]); continue; }
+      if (looksLikeEducationLine(line) || isInstitutionLine(line)) { addLines(document.education, [line]); continue; }
       const cleaned = line.replace(/^(?:additional information|languages?|hobbies(?:\s*&\s*interests)?|interests|coursework)\s*[:-]\s*/i, "").trim();
       if (cleaned) lines.push(cleaned);
     }
@@ -965,7 +993,7 @@ export function ensureResumeCompleteness(document: ResumeDocument, rawText: stri
     if (documentContainsLine(document, line)) continue;
 
     // Route uncaptured real content to the right section.
-    if (looksLikeEducationLine(line)) { addLines(document.education, [line]); continue; }
+    if (looksLikeEducationLine(line) || isInstitutionLine(line)) { addLines(document.education, [line]); continue; }
     if (looksLikeCertificationLine(line)) { addLines(document.certifications, [line]); continue; }
     if (looksLikeProjectOrExperienceLine(line)) { document.projects.push(...entriesFromLines([line])); continue; }
     if (looksLikeSkillLine(line)) { document.skills = mergeSkillGroups([...document.skills, ...parseSkillGroups(line, "Technical")]); continue; }

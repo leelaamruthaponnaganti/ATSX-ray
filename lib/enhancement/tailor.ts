@@ -5,7 +5,7 @@ import {
   splitResumeSections,
   type ResumeSection,
   type ResumeSectionName,
-} from "../analysis/sections";
+} from "./sections";
 import { escapeRegExp, normalizeForMatch } from "../text/normalize";
 import {
   aliasesFor,
