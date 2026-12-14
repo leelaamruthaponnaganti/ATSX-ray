@@ -26,7 +26,7 @@ export async function llmTailor(input: EnhanceRequest): Promise<(TailorOutput & 
       "Do not add [quantify impact] placeholders or any bracketed placeholder text to the resume.",
       "Use this exact single-column top-to-bottom structure and order:",
       "1) Candidate name and contact details (phone, email, city/location, LinkedIn/GitHub URLs) at the very top as the header.",
-      "2) PROFESSIONAL SUMMARY (2-3 concise sentences about the candidate's strengths and career goal). NEVER mention the target company name in the summary.",
+      "2) PROFESSIONAL SUMMARY (2-3 concise sentences grounded in the candidate's real education, background and genuine skills). Do not echo the target role title and NEVER mention the target company name in the summary.",
       "3) EDUCATION in reverse-chronological order using exactly the qualifications present in the resume (degree and specialization, intermediate/12th, secondary/10th); never assume or substitute a degree.",
       "4) SKILLS as clean grouped categories (Technical, Tools, Domain/Soft Skills).",
       "5) EXPERIENCE / PROJECTS / HACKATHONS with clear titles/context/dates and action-verb bullet points (only real sections).",

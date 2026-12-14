@@ -9,12 +9,20 @@ const MAX_PAGES = 50;
 const PARSE_TIMEOUT_MS = 12_000;
 const PAGE_NUMBER_LINE = /^\s*(?:page\s*)?\d+\s*(?:of\s*\d+)?\s*$/i;
 const ROW_TOLERANCE = 2.5;
+const COLUMN_GAP = 24;
+const COLUMN_MIN_ROWS = 4;
+const COLUMN_MIN_RIGHT_SPREAD = 12;
 
 interface TextPiece {
   text: string;
   x: number;
   end: number;
   y: number;
+}
+
+interface TextRow {
+  y: number;
+  pieces: TextPiece[];
 }
 
 function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
@@ -30,32 +38,125 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
 }
 
 /**
- * Rebuild lines from positioned text pieces. This is the part plain
+ * Rebuild rows from positioned text pieces. This is the part plain
  * `extractText` loses: separate runs of words keep a space, and separate
- * vertical positions become their own line instead of one glued blob.
+ * vertical positions become their own row instead of one glued blob.
  */
-function linesFromPieces(pieces: TextPiece[]): string[] {
-  const rows: { y: number; pieces: TextPiece[] }[] = [];
+function buildRows(pieces: TextPiece[]): TextRow[] {
+  const rows: TextRow[] = [];
   for (const piece of pieces) {
     const row = rows.find((candidate) => Math.abs(candidate.y - piece.y) <= ROW_TOLERANCE);
     if (row) row.pieces.push(piece);
     else rows.push({ y: piece.y, pieces: [piece] });
   }
   rows.sort((a, b) => b.y - a.y);
+  return rows;
+}
 
-  return rows
-    .map((row) => {
-      const ordered = [...row.pieces].sort((a, b) => a.x - b.x);
-      let line = "";
-      let previousEnd = Number.NEGATIVE_INFINITY;
-      for (const piece of ordered) {
-        const needsSpace = line !== "" && piece.x - previousEnd > 1.2 && !/\s$/.test(line) && !/^\s/.test(piece.text);
-        line += `${needsSpace ? " " : ""}${piece.text}`;
-        previousEnd = piece.end;
-      }
-      return line.replace(/\s+/g, " ").trim();
-    })
-    .filter(Boolean);
+/** Join one row's pieces left-to-right, keeping a space between separate runs. */
+function rowText(pieces: TextPiece[]): string {
+  const ordered = [...pieces].sort((a, b) => a.x - b.x);
+  let line = "";
+  let previousEnd = Number.NEGATIVE_INFINITY;
+  for (const piece of ordered) {
+    const needsSpace = line !== "" && piece.x - previousEnd > 1.2 && !/\s$/.test(line) && !/^\s/.test(piece.text);
+    line += `${needsSpace ? " " : ""}${piece.text}`;
+    previousEnd = piece.end;
+  }
+  return line.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Find the x cut between a sidebar and the main body. A real two-column page
+ * repeats the same wide horizontal gap on many rows, while a single-column
+ * page only has small word spacing plus narrower right-aligned dates.
+ */
+function detectColumnGutter(rows: TextRow[]): number | null {
+  if (rows.length < COLUMN_MIN_ROWS) return null;
+
+  const gaps: { start: number; end: number }[] = [];
+  for (const row of rows) {
+    const ordered = [...row.pieces].sort((a, b) => a.x - b.x);
+    for (let index = 1; index < ordered.length; index += 1) {
+      const start = ordered[index - 1].end;
+      const end = ordered[index].x;
+      if (end - start >= COLUMN_GAP) gaps.push({ start, end });
+    }
+  }
+  if (gaps.length < COLUMN_MIN_ROWS) return null;
+
+  // The gutter is the x position shared by the most wide row gaps.
+  const candidates = new Set<number>();
+  for (const gap of gaps) {
+    candidates.add(gap.start + 0.1);
+    candidates.add(gap.end - 0.1);
+  }
+  let bestX: number | null = null;
+  let bestCount = 0;
+  for (const x of candidates) {
+    const count = gaps.filter((gap) => gap.start < x && x < gap.end).length;
+    if (count > bestCount) {
+      bestCount = count;
+      bestX = x;
+    }
+  }
+  if (bestX === null || bestCount < COLUMN_MIN_ROWS) return null;
+
+  // Right-aligned dates also form a wide gap, but they share one right edge
+  // and are mostly years, so they are not a second column of content.
+  const rightPieces = rows.flatMap((row) => row.pieces.filter((piece) => piece.x >= bestX));
+  if (rightPieces.length < COLUMN_MIN_ROWS) return null;
+  const rightEnds = rightPieces.map((piece) => piece.end);
+  const rightSpread = Math.max(...rightEnds) - Math.min(...rightEnds);
+  const years = rightPieces.filter((piece) => /\b(?:19|20)\d{2}\b/.test(piece.text)).length;
+  if (rightSpread < COLUMN_MIN_RIGHT_SPREAD && years * 2 > rightPieces.length) return null;
+
+  // Centre the cut inside the empty band so no line sits near it.
+  const leftMax = Math.max(
+    Number.NEGATIVE_INFINITY,
+    ...rows.flatMap((row) => row.pieces.filter((piece) => piece.end <= bestX).map((piece) => piece.end)),
+  );
+  const rightMin = Math.min(
+    Number.POSITIVE_INFINITY,
+    ...rows.flatMap((row) => row.pieces.filter((piece) => piece.x >= bestX).map((piece) => piece.x)),
+  );
+  return rightMin > leftMax ? (leftMax + rightMin) / 2 : bestX;
+}
+
+/**
+ * Read rows top-to-bottom. With a detected gutter, each column is emitted as
+ * its own block instead of the two columns being merged onto shared lines.
+ */
+function linesFromRows(rows: TextRow[], gutter: number | null): string[] {
+  const lines: string[] = [];
+  let leftColumn: string[] = [];
+  let rightColumn: string[] = [];
+  const flushColumns = () => {
+    lines.push(...leftColumn, ...rightColumn);
+    leftColumn = [];
+    rightColumn = [];
+  };
+
+  for (const row of rows) {
+    if (gutter === null) {
+      const text = rowText(row.pieces);
+      if (text) lines.push(text);
+      continue;
+    }
+    const left = row.pieces.filter((piece) => piece.end <= gutter);
+    const right = row.pieces.filter((piece) => piece.x >= gutter);
+    if (row.pieces.length !== left.length + right.length) {
+      // A full-width line (name, banner): keep it in reading order.
+      flushColumns();
+      const text = rowText(row.pieces);
+      if (text) lines.push(text);
+      continue;
+    }
+    if (left.length) leftColumn.push(rowText(left));
+    if (right.length) rightColumn.push(rowText(right));
+  }
+  flushColumns();
+  return lines.filter(Boolean);
 }
 
 /** Rebuild readable lines from a page's text without touching real content. */
@@ -105,7 +206,8 @@ async function pageLines(page: {
     const width = typeof item.width === "number" && item.width > 0 ? item.width : text.length * fontWidth * 0.5;
     pieces.push({ text, x, end: x + width, y });
   }
-  return cleanPageLines(linesFromPieces(pieces));
+  const rows = buildRows(pieces);
+  return cleanPageLines(linesFromRows(rows, detectColumnGutter(rows)));
 }
 
 /**

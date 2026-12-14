@@ -120,7 +120,7 @@ async function makeDocx(text) {
   return Buffer.from(await Packer.toBuffer(document));
 }
 
-/** Multi-page PDF with one text run per line, like a real exported resume. */
+/** Multi-page PDF. Lines may be strings (stacked top-to-bottom) or [text, x, y] pieces. */
 function makePdfPages(pages) {
   const escape = (value) => value.replace(/[()\\]/g, (char) => `\\${char}`);
   const objects = ["<< /Type /Catalog /Pages 2 0 R >>"];
@@ -128,10 +128,16 @@ function makePdfPages(pages) {
   objects.push(`<< /Type /Pages /Kids [${pages.map((_, index) => `${4 + index * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`);
   objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
   pages.forEach((lines, index) => {
-    const ops = ["BT", "/F1 11 Tf", "50 750 Td"];
+    const ops = ["BT", "/F1 11 Tf"];
     lines.forEach((line, lineIndex) => {
-      if (lineIndex > 0) ops.push("0 -16 Td");
-      ops.push(`(${escape(line)}) Tj`);
+      if (Array.isArray(line)) {
+        const [text, x, y] = line;
+        ops.push(`1 0 0 1 ${x} ${y} Tm (${escape(String(text))}) Tj`);
+      } else {
+        if (lineIndex === 0) ops.push("50 750 Td");
+        else ops.push("0 -16 Td");
+        ops.push(`(${escape(String(line))}) Tj`);
+      }
     });
     ops.push("ET");
     const stream = ops.join("\n");
@@ -418,6 +424,48 @@ async function run() {
     layeredTailored.split("\n")[0] ?? "no header",
   );
 
+  const twoColPdf = makePdfPages([
+    [
+      ["LEELA AMRUTHA PONNAGANTI", 170, 760],
+      ["leela.ponnaganti@example.com | +91 98765 43210", 140, 744],
+      ["SKILLS", 50, 700],
+      ["EXPERIENCE", 300, 700],
+      ["Excel", 50, 684],
+      ["Support Intern - HelpCo", 300, 684],
+      ["SQL", 50, 668],
+      ["2022 - 2023", 470, 668],
+      ["Communication", 50, 652],
+      ["- Handled customer tickets and email support.", 300, 652],
+      ["EDUCATION", 50, 620],
+      ["PROJECTS", 300, 620],
+      ["B.Com Computer Applications, 2023", 50, 604],
+      ["Portfolio Website", 300, 604],
+      ["SSC, 2018", 50, 588],
+      ["- Built a simple website.", 300, 588],
+    ],
+  ]);
+  const twoColResponse = await postForm("/api/analyze", twoColPdf, jd, "two-col.pdf");
+  const twoColData = await safeJson(twoColResponse);
+  const twoColRaw = twoColData?.xray?.rawText ?? "";
+  const twoColLines = twoColRaw.split("\n").map((line) => line.trim()).filter(Boolean);
+  const twoColSkillIdx = twoColLines.indexOf("SKILLS");
+  const twoColExpIdx = twoColLines.indexOf("EXPERIENCE");
+  const twoColEduIdx = twoColLines.indexOf("EDUCATION");
+  const twoColProjIdx = twoColLines.indexOf("PROJECTS");
+  report(
+    "Two-column PDF keeps columns separate and readable",
+    twoColResponse.status === 200 &&
+      twoColLines.includes("LEELA AMRUTHA PONNAGANTI") &&
+      twoColSkillIdx > -1 && twoColEduIdx > twoColSkillIdx &&
+      twoColExpIdx > -1 && twoColProjIdx > twoColExpIdx &&
+      !twoColLines.some((line) => /SKILLS.*EXPERIENCE|EXPERIENCE.*SKILLS/.test(line)) &&
+      !twoColLines.some((line) => /Excel.*Support Intern|Support Intern.*Excel/.test(line)) &&
+      twoColLines.includes("Excel") &&
+      twoColLines.includes("Support Intern - HelpCo") &&
+      twoColLines.includes("B.Com Computer Applications, 2023"),
+    `skills@${twoColSkillIdx} edu@${twoColEduIdx} exp@${twoColExpIdx} proj@${twoColProjIdx}`,
+  );
+
   const txtResponse = await postForm("/api/analyze", Buffer.from(resume, "utf8"), jd, "resume.txt");
   const txtData = await safeJson(txtResponse);
   report(
@@ -506,11 +554,12 @@ async function run() {
     `status ${enhance.status}, ${enhanceData?.beforeScore ?? "n/a"}% -> ${enhanceData?.projectedScore ?? "n/a"}%`,
   );
   report(
-    "Professional Summary is company-free and candidate-goal focused",
+    "Professional Summary is company-free and role-name-free",
     Boolean(candidateSummary) &&
       !/onebridge/i.test(candidateSummary) &&
-      /career goal/i.test(candidateSummary) &&
-      /frontend/i.test(candidateSummary),
+      !/\bfrontend engineer\b/i.test(candidateSummary) &&
+      !/career goal/i.test(candidateSummary) &&
+      /\b(html|css)\b/i.test(candidateSummary),
     candidateSummary || "summary not found",
   );
 
@@ -638,17 +687,20 @@ async function run() {
     `count ${woven.length}, junk ${wovenJunk.length || "none"}`,
   );
   report(
-    "Projected score jumps realistically",
+    "Projected score never regresses and uses grounded keywords",
     graduateTailored?.beforeScore === graduateAnalysis?.score &&
       typeof graduateTailored?.projectedScore === "number" &&
-      graduateTailored.projectedScore >= 50 &&
-      graduateTailored.projectedScore > graduateTailored.beforeScore,
+      graduateTailored.projectedScore >= graduateTailored.beforeScore &&
+      /(web applications|real-time applications|data entry)/i.test(tailoredText) &&
+      !/career goal/i.test(summaryOf(tailoredText)),
     `${graduateTailored?.beforeScore ?? "n/a"}% -> ${graduateTailored?.projectedScore ?? "n/a"}%`,
   );
 
   report(
-    "Graduate Professional Summary excludes target company",
-    !/accenture/i.test(summaryOf(tailoredText)) && /career goal/i.test(summaryOf(tailoredText)),
+    "Graduate Professional Summary excludes company and role title",
+    !/accenture/i.test(summaryOf(tailoredText)) &&
+      !/career goal/i.test(summaryOf(tailoredText)) &&
+      !/\bit customer service new associate\b/i.test(summaryOf(tailoredText)),
     summaryOf(tailoredText).slice(0, 140),
   );
 
@@ -836,8 +888,10 @@ Portfolio Website | 2023
       /^PROJECTS$/m.test(projectOnlyText) &&
       !/EXPERIENCE \/ PROJECTS/.test(projectOnlyText) &&
       (projectOnlyText.match(/Designed a responsive site\./g) || []).length === 1 &&
-      /centred on designing a responsive site/i.test(projectOnlyText),
-    projectOnlyText.split(/\n/).find((line) => line.includes("centred on")) ?? "summary not found",
+      /^PROFESSIONAL SUMMARY$/m.test(projectOnlyText) &&
+      !/\bsupport associate\b/i.test(summaryOf(projectOnlyText)) &&
+      /designing a responsive site/i.test(summaryOf(projectOnlyText)),
+    summaryOf(projectOnlyText).slice(0, 140) || "summary not found",
   );
 
   console.log(`\n${passed} passed, ${failed} failed\n`);

@@ -15,7 +15,7 @@ import {
   isGenuineSkillTerm,
   isJunkSkillTerm,
 } from "../text/synonyms";
-import type { EnhanceRequest, ExperienceLevel } from "../types";
+import type { EnhanceRequest } from "../types";
 import {
   applyWeakReplacements,
   chooseVerb,
@@ -77,12 +77,6 @@ function unique(values: string[]): string[] {
     result.push(clean);
   }
   return result;
-}
-
-function levelPhrase(level: ExperienceLevel): string {
-  if (level === "Fresher / Graduate") return "early-career preparation";
-  if (level === "1–3 Years") return "1–3 years of relevant experience";
-  return "3+ years of relevant experience";
 }
 
 function toSkillKeys(values: string[]): string[] {
@@ -148,10 +142,6 @@ function joinWithAnd(values: string[]): string {
   if (values.length <= 1) return values[0] ?? "";
   if (values.length === 2) return `${values[0]} and ${values[1]}`;
   return `${values.slice(0, -1).join(", ")} and ${values[values.length - 1]}`;
-}
-
-function articleFor(value: string): string {
-  return /^[aeiou]/i.test(value.trim()) ? "an" : "a";
 }
 
 function relevantBulletSkills(text: string, skillKeys: string[]): string[] {
@@ -329,6 +319,7 @@ function cleanFocusLine(value: string): string {
   return value
     .replace(/^[-•*●▪◦▸►‣–—\d.)\s]+/, "")
     .replace(/^(?:responsible for|worked on|helped with|helping with|assisted with|assisted in|participated in|involved in)\s+/i, "")
+    .replace(/\s+using these (?:tools|technologies|tech stack|frameworks)\b/i, "")
     .replace(/[.]$/, "")
     .slice(0, 120);
 }
@@ -371,30 +362,13 @@ export function stripCompanyMentions(text: string, company: string): string {
     .trim();
 }
 
-function cleanOcrRole(value: string): string {
-  return value
-    .replace(/[|]/g, " ")
-    .replace(/[“”]/g, '"')
-    .replace(/[’]/g, "'")
-    .replace(/\s+/g, " ")
-    .replace(/^[+\-*/:|\s]+/, "")
-    .replace(/\b\+\+\b/g, "")
-    .trim();
-}
-
-function roleTypeFrom(input: EnhanceRequest): string {
-  let role = cleanOcrRole(input.targetRole);
-  const company = cleanOcrRole(input.targetCompany);
-  if (company) role = stripCompanyMentions(role, company);
-  role = role
-    .replace(/^(?:target role|role|position|designation)\s*[:-]?\s*/i, "")
-    .replace(/^(?:applying for|seeking)\s+/i, "")
-    .replace(/\s+(?:at|for|with)\s+.+$/i, "")
-    .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9)+]+$/g, "")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-  const fallback = cleanOcrRole(input.targetRole).replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9)+]+$/g, "").trim();
-  return role || fallback || "Professional";
+function qualificationPhrase(sections: ResumeSection[]): string {
+  const education = sectionText(sections, ["education"]);
+  const degree = education
+    .split(/\n/)
+    .map((line) => cleanFocusLine(line).replace(/\b(?:19|20)\d{2}\b/g, "").replace(/[,\s]+$/, "").trim())
+    .find((line) => /\b(b\.?\s?(?:tech|e|sc|com|ca|a)|m\.?\s?(?:tech|ba|ca|sc|com|a)|bachelor|master|mba|bba|ph\.?d|diploma|intermediate|12th|higher secondary|ssc|10th|secondary)\b/i.test(line));
+  return degree ? degree.replace(/\s+/g, " ").slice(0, 90) : "";
 }
 
 function buildSummary(
@@ -403,21 +377,25 @@ function buildSummary(
   skillKeys: string[],
   originalNormalized: string,
 ): string {
-  const roleType = roleTypeFrom(input);
+  // Grounded in real resume facts only; never echo the target role/company name.
   const demonstrated = skillKeys
     .filter((key) => containsSkill(originalNormalized, key))
     .slice(0, 4)
-    .map(skillPhrase);
-  const profile = demonstrated.length > 0
-    ? `hands-on strengths in ${joinWithAnd(demonstrated)}`
-    : (() => {
-        const focus = focusFrom(sections);
-        return focus ? `a practical background centred on ${gerundize(focus)}` : "a practical, role-relevant background";
-      })();
-  const goalRole = roleType.replace(/\s+/g, " ");
-  const safeRole = roleType.replace(/^[+\-*/:|\s]+/, "").trim() || "Professional";
-  const safeGoalRole = goalRole.replace(/^[+\-*/:|\s]+/, "").trim() || safeRole;
-  const summary = `${safeRole} candidate with ${levelPhrase(input.experienceLevel)} and ${profile}. Career goal: to apply these strengths in ${articleFor(safeGoalRole)} ${safeGoalRole} role and deliver measurable, high-quality outcomes.`;
+    .map(displayLabel);
+  const qualification = qualificationPhrase(sections);
+  const focus = focusFrom(sections);
+  const start =
+    (qualification && `${qualification} graduate`) ||
+    (input.experienceLevel === "Fresher / Graduate" ? "Recent graduate" : "Professional");
+  const strengths = demonstrated.length > 0
+    ? `with practical skills in ${joinWithAnd(demonstrated)}`
+    : focus
+      ? `with hands-on experience in ${gerundize(focus)}`
+      : "with a practical, job-ready foundation";
+  const proof = demonstrated.length > 0 && focus
+    ? ` Demonstrated through ${gerundize(focus)}.`
+    : " Ready to contribute reliably and learn quickly in a professional environment.";
+  const summary = `${start} ${strengths}.${proof}`;
   return stripCompanyMentions(summary, input.targetCompany).replace(/^[+\-*/:|\s]+/, "").trim();
 }
 
