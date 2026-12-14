@@ -120,6 +120,37 @@ async function makeDocx(text) {
   return Buffer.from(await Packer.toBuffer(document));
 }
 
+/** Multi-page PDF with one text run per line, like a real exported resume. */
+function makePdfPages(pages) {
+  const escape = (value) => value.replace(/[()\\]/g, (char) => `\\${char}`);
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>"];
+  // 1 catalog, 2 pages, 3 font, then page/content pairs.
+  objects.push(`<< /Type /Pages /Kids [${pages.map((_, index) => `${4 + index * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`);
+  objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  pages.forEach((lines, index) => {
+    const ops = ["BT", "/F1 11 Tf", "50 750 Td"];
+    lines.forEach((line, lineIndex) => {
+      if (lineIndex > 0) ops.push("0 -16 Td");
+      ops.push(`(${escape(line)}) Tj`);
+    });
+    ops.push("ET");
+    const stream = ops.join("\n");
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + index * 2} 0 R >>`);
+    objects.push(`<< /Length ${Buffer.byteLength(stream, "latin1")} >>\nstream\n${stream}\nendstream`);
+  });
+  let pdf = "%PDF-1.4\n";
+  const offsets = [];
+  objects.forEach((body, index) => {
+    offsets.push(Buffer.byteLength(pdf, "latin1"));
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(pdf, "latin1");
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, "latin1");
+}
+
 let passed = 0;
 let failed = 0;
 function report(name, ok, detail = "") {
@@ -320,6 +351,71 @@ async function run() {
     "Multipart DOCX analysis (mammoth)",
     docxResponse.status === 200 && assertResult(docxData),
     `status ${docxResponse.status}, chars ${docxData?.xray?.rawText?.length ?? 0}`,
+  );
+
+  const pdfPages = [
+    [
+      "LEELA AMRUTHA PONNAGANTI",
+      "leela.ponnaganti@example.com | +91 98765 43210 | Hyderabad, India",
+      "LinkedIn: Click here",
+      "PROFESSIONAL SUMMARY",
+      "Customer support graduate with strong communication and Excel skills.",
+      "EDUCATION",
+      "B.Com Computer Applications, 2023",
+      "Intermediate MPC, 2020",
+      "SSC, 2018",
+      "TECHNICAL SKILLS",
+      "Excel, SQL, HTML",
+      "SOFT SKILLS: Time Management, Communication",
+    ],
+    [
+      "LEELA AMRUTHA PONNAGANTI",
+      "EXPERIENCE",
+      "Support Intern - HelpCo",
+      "2022 - 2023",
+      "- Handled customer tickets and email support.",
+      "CERTIFICATIONS",
+      "Excel Fundamentals, 2022",
+      "ADDITIONAL INFORMATION",
+      "Time Management | Communication | Reading Books | Listening to music",
+      "Page 2 of 2",
+    ],
+  ];
+  const layeredPdfResponse = await postForm("/api/analyze", makePdfPages(pdfPages), jd, "leela.pdf");
+  const layeredPdfData = await safeJson(layeredPdfResponse);
+  const layeredRaw = layeredPdfData?.xray?.rawText ?? "";
+  const layeredLines = layeredRaw.split("\n").filter((line) => line.trim());
+  report(
+    "Layered PDF keeps line breaks and headings",
+    layeredPdfResponse.status === 200 &&
+      layeredLines.length >= 18 &&
+      layeredRaw.includes("LEELA AMRUTHA PONNAGANTI") &&
+      layeredRaw.includes("PROFESSIONAL SUMMARY") &&
+      layeredRaw.includes("TECHNICAL SKILLS") &&
+      layeredRaw.includes("ADDITIONAL INFORMATION") &&
+      !layeredRaw.includes("Page 2 of 2"),
+    `${layeredLines.length} lines, first "${layeredLines[0] ?? ""}"`,
+  );
+  const layeredEnhance = await postJson("/api/enhance", {
+    resumeText: layeredRaw,
+    jobDescription: jd,
+    targetRole: "Customer Support Associate",
+    targetCompany: "HelpCo",
+    experienceLevel: "Fresher / Graduate",
+  });
+  const layeredTailored = (await safeJson(layeredEnhance))?.enhancedText ?? "";
+  report(
+    "PDF resume keeps real name and drops link placeholders",
+    layeredEnhance.status === 200 &&
+      layeredTailored.startsWith("LEELA AMRUTHA PONNAGANTI") &&
+      !/click here/i.test(layeredTailored) &&
+      /^PROFESSIONAL SUMMARY$/m.test(layeredTailored) &&
+      /^EDUCATION$/m.test(layeredTailored) &&
+      /^CERTIFICATIONS$/m.test(layeredTailored) &&
+      /^Soft Skills: Time Management, Communication$/m.test(layeredTailored) &&
+      /Reading Books/.test(layeredTailored) &&
+      !/Time Management \|/.test(layeredTailored),
+    layeredTailored.split("\n")[0] ?? "no header",
   );
 
   const txtResponse = await postForm("/api/analyze", Buffer.from(resume, "utf8"), jd, "resume.txt");

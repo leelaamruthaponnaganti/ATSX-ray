@@ -10,7 +10,6 @@ export interface ClientExtractedFile {
   pages: number | null;
 }
 
-const MAX_PDF_PAGES = 50;
 const CLIENT_TIMEOUT_MS = 12_000;
 
 function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
@@ -50,21 +49,11 @@ export async function extractFileOnClient(file: File): Promise<ClientExtractedFi
     if (kind === "text") {
       rawText = parsePlainText(bytes).text;
     } else if (kind === "pdf") {
-      const { extractText, getDocumentProxy } = await import("unpdf");
-      const pdf = await withTimeout(
-        getDocumentProxy(toArrayBuffer(bytes), { maxImageSize: 16_777_216 }),
-        CLIENT_TIMEOUT_MS,
-      );
-      try {
-        if (pdf.numPages > MAX_PDF_PAGES) {
-          throw new Error("This PDF has too many pages for a resume. Use a focused 1–50 page file.");
-        }
-        const result = await withTimeout(extractText(pdf, { mergePages: true }), CLIENT_TIMEOUT_MS);
-        rawText = typeof result.text === "string" ? result.text : "";
-        pages = result.totalPages;
-      } finally {
-        await pdf.destroy().catch(() => undefined);
-      }
+      // Same layout-aware extractor as the server so browser fallback keeps line breaks.
+      const { parsePdf } = await import("@/lib/parsing/parsePdf");
+      const extracted = await withTimeout(parsePdf(bytes), CLIENT_TIMEOUT_MS);
+      rawText = extracted.text;
+      pages = extracted.pages;
     } else {
       const mammoth = (await import("mammoth")).default;
       const result = await withTimeout(

@@ -49,6 +49,7 @@ interface HeadingMatch {
   index: number;
   name: SectionName;
   label: string;
+  rest?: string;
 }
 
 const SUMMARY = /^(?:professional\s+)?(?:summary|profile|objective|career\s+objective|personal\s+statement|about(?:\s+me)?)\b/i;
@@ -287,14 +288,52 @@ function headingFor(line: string): { name: SectionName; label: string } | null {
 
   // Short uppercase lines are real resume headings (AWARDS, LANGUAGES, etc.).
   // Mixed-case role titles stay inside their section as entry context.
-  if (/^[A-Z][A-Z\s&/-]{2,60}$/.test(clean) && !ROLE_WORD.test(clean)) {
+  if (/^[A-Z][A-Z\s&/-]{2,60}$/.test(clean) && !ROLE_WORD.test(clean) && !looksLikePersonName(clean)) {
     return { name: "other", label: clean.toUpperCase() };
   }
   return null;
 }
 
+/** Lexical person-name shape only (no heading lookup, so all-caps names survive). */
+function looksLikePersonName(clean: string): boolean {
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length < 2 || words.length > 5) return false;
+  if (!words.every((word) => /^[A-Za-z][A-Za-z'.-]*$/.test(word))) return false;
+  if (words.some((word) => NON_NAME_WORDS.has(word.toLowerCase()))) return false;
+  return !ROLE_WORD.test(clean);
+}
+
 function joinParagraph(lines: string[]): string {
   return cleanOcrArtifacts(lines.join(" "));
+}
+
+const HEADING_PHRASES = [
+  "professional summary", "career objective", "personal statement", "summary", "profile", "objective", "about me",
+  "technical skills", "core skills", "key skills", "professional skills", "computer skills", "soft skills", "personal skills", "skill set", "areas of expertise", "skills", "technologies", "competencies", "toolkit",
+  "professional experience", "work experience", "relevant experience", "internship experience", "internships", "internship", "employment history", "work history", "career history", "professional background", "experience",
+  "academic projects", "personal projects", "selected projects", "key projects", "major projects", "college projects", "academic projects", "practical experience", "hackathons", "hackathon", "projects", "project",
+  "key achievements", "academic achievements", "notable achievements", "achievements", "accomplishments", "awards", "honors", "honours",
+  "educational qualifications", "academic qualifications", "academic background", "education details", "education",
+  "certifications", "certificates", "licenses", "licences", "courses", "training",
+  "languages known", "language proficiency", "spoken languages", "languages",
+  "hobbies and interests", "hobbies & interests", "hobbies", "interests", "activities",
+  "additional information", "additional details", "personal information", "personal details", "other information", "miscellaneous",
+  "declaration",
+].sort((a, b) => b.length - a.length);
+
+const HEADING_PREFIX_RE = new RegExp(
+  String.raw`^(${HEADING_PHRASES.join("|")})(?:\s*(?:&|and|\/)\s*(?:achievements?|awards?|hackathons?|course\s?work|certifications?|interests?|activities))*\b\s*[:\-–]?\s*(.*)$`,
+  "i",
+);
+
+/** Content that shares a line with its heading in flat PDFs ("EDUCATION B.Tech, 2024"). */
+function headingRemainder(line: string): string {
+  const match = HEADING_PREFIX_RE.exec(line.trim());
+  const rest = match?.[2]?.trim() ?? "";
+  if (!rest) return "";
+  if (/^(?:of|and|&|\/|for|with|the|a|an|in|to|on)\b/i.test(rest)) return "";
+  // Only treat a real content token as the remainder, not a lowercase continuation.
+  return /^[A-Z0-9•\-]/.test(rest) ? rest : "";
 }
 
 function cleanSkillItem(value: string): string {
@@ -554,18 +593,39 @@ function looksLikeLink(line: string): boolean {
   return URL_RE.test(line) || /\b(linkedin|github|portfolio|behance|dribbble)\b/i.test(line);
 }
 
+const CLICK_PLACEHOLDER =
+  /^(?:(?:linkedin|github|portfolio|website|behance|dribbble|medium|twitter|x|link|profile)\b[\s:|\-]*)?(?:click\s*(?:here)?|here|link|profile|view\s+(?:profile|resume)|see\s+profile)\s*$/i;
+
+/** Keep only real contact values: a profile URL or a clean phone/email/location. */
+function cleanContactSegment(value: string): string {
+  let clean = cleanOcrArtifacts(value).trim();
+  if (!clean) return "";
+  const url = clean.match(
+    /(?:https?:\/\/|www\.)\S+|(?:linkedin\.com|github\.com|behance\.net|dribbble\.com|medium\.com|twitter\.com)\/\S+/i,
+  )?.[0];
+  if (url) return url.replace(/[),.;]+$/, "");
+  // Hyperlink display text such as "LinkedIn: Click here" has no recoverable URL.
+  clean = clean
+    .replace(/^(?:e-?mail|phone|mobile|tel|contact(?:\s+no)?|linkedin|github|portfolio|website|address|location|city)\s*[:\-]\s*/i, "")
+    .trim();
+  if (!clean || CLICK_PLACEHOLDER.test(clean) || /\bclick here\b/i.test(clean)) return "";
+  return clean;
+}
+
 function splitContactSegments(line: string): string[] {
   const cleaned = cleanOcrArtifacts(line);
   if (!cleaned) return [];
   if (EMAIL_RE.test(cleaned) || URL_RE.test(cleaned) || hasPhone(cleaned)) {
     const parts = cleaned
       .split(/\s*[|•]\s*|\s{2,}/)
-      .map((part) => cleanOcrArtifacts(part))
+      .map((part) => cleanContactSegment(part))
       .filter(Boolean);
     return parts.length ? parts : [cleaned];
   }
-  if (looksLikeLocationLine(cleaned)) return [cleaned.replace(/^(?:location|address|city|based in)\s*[:-]\s*/i, "").trim()];
-  return [cleaned];
+  if (looksLikeLocationLine(cleaned)) {
+    return [cleanContactSegment(cleaned.replace(/^(?:location|address|city|based in)\s*[:-]\s*/i, ""))].filter(Boolean);
+  }
+  return [cleanContactSegment(cleaned)].filter(Boolean);
 }
 
 const NON_NAME_WORDS = new Set(
@@ -630,11 +690,8 @@ function isPersonNameLine(line: string): boolean {
   if (looksLikeContactLine(clean) || isNoiseLine(clean)) return false;
   if (headingFor(clean)) return false;
   if (looksLikeEducationLine(clean) || looksLikeSkillLine(clean) || looksLikeProjectOrExperienceLine(clean) || looksLikeCertificationLine(clean)) return false;
+  if (!looksLikePersonName(clean)) return false;
   const words = clean.split(/\s+/).filter(Boolean);
-  if (words.length < 2 || words.length > 5) return false;
-  if (!words.every((w) => /^[A-Za-z][A-Za-z'.-]*$/.test(w))) return false;
-  if (words.some((w) => NON_NAME_WORDS.has(w.toLowerCase()))) return false;
-  if (ROLE_WORD.test(clean)) return false;
   if (isHobbyOrSkillPhrase(clean)) return false;
   const isAllCaps = words.every((w) => w === w.toUpperCase());
   const isTitle = words.every((w) => /^[A-Z][a-z'.-]*$/.test(w) || /^[A-Z]{2,3}$/.test(w));
@@ -672,6 +729,32 @@ function formatPhone(value: string): string {
 }
 
 /**
+ * Name candidates from one line: the line itself, a "Name: ..." label value,
+ * and the leading part of a mixed header line ("LEELA ... | email").
+ */
+function candidateNamesFromLine(line: string): string[] {
+  const out = [line];
+  const labelled = line.replace(/^(?:name|candidate(?:\s+name)?)\s*[:\-]\s*/i, "").trim();
+  if (labelled !== line) out.push(labelled);
+  for (const part of line.split(/\s*[|•;]\s*|\s{2,}/)) {
+    const clean = part.trim();
+    if (clean && clean !== line) out.push(clean);
+  }
+  // Leading words before a contact token on the same line.
+  const beforeContact = line
+    .split(EMAIL_RE)[0]
+    .split(PHONE_RE)[0]
+    .replace(/\s*[|,;:-]+\s*$/, "")
+    .trim();
+  if (beforeContact && beforeContact !== line) out.push(beforeContact);
+  return out.filter(Boolean);
+}
+
+function personNameFromLine(line: string): string {
+  return candidateNamesFromLine(line).find((candidate) => isPersonNameLine(candidate)) ?? "";
+}
+
+/**
  * Return a confidently detected person name, or "" when the top of the resume only
  * contains hobbies, skills, headings or other non-name phrases.
  */
@@ -690,8 +773,8 @@ export function extractCandidateName(text: string): string {
   let bestName = "";
   let bestScore = Number.POSITIVE_INFINITY;
   for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (!isPersonNameLine(line)) continue;
+    const name = personNameFromLine(lines[index]);
+    if (!name) continue;
     const anchor = contactIndexes.length > 0
       ? Math.min(...contactIndexes.map((contact) => Math.abs(contact - index)))
       : Number.POSITIVE_INFINITY;
@@ -700,10 +783,14 @@ export function extractCandidateName(text: string): string {
     const score = (Number.isFinite(anchor) ? anchor : 0) * 10 + index;
     if (score < bestScore) {
       bestScore = score;
-      bestName = line;
+      bestName = name;
     }
   }
 
+  if (!bestName) {
+    // Never drop a real name at the top: strict name checks already block hobbies/skills.
+    bestName = lines.slice(0, 20).map(personNameFromLine).find(Boolean) ?? "";
+  }
   return bestName;
 }
 
@@ -723,8 +810,8 @@ export function extractCandidateHeader(text: string): string[] {
     if (email && !emails.some((e) => normalizeForMatch(e) === normalizeForMatch(email))) emails.push(email);
     const urlMatches = line.match(/(?:https?:\/\/|www\.)[^\s|,]+|(?:linkedin\.com|github\.com|behance\.net|dribbble\.com|medium\.com)\/[^\s|,]+/ig) ?? [];
     for (const url of urlMatches) {
-      const clean = url.replace(/[),.;]+$/, "");
-      if (!links.some((l) => normalizeForMatch(l) === normalizeForMatch(clean))) links.push(clean);
+      const clean = cleanContactSegment(url);
+      if (clean && !links.some((l) => normalizeForMatch(l) === normalizeForMatch(clean))) links.push(clean);
     }
     const phoneMatches = line.match(/(?:\+?\d[\d\s().-]{8,}\d)/g) ?? [];
     for (const p of phoneMatches) {
@@ -735,7 +822,7 @@ export function extractCandidateHeader(text: string): string[] {
       }
     }
     if (looksLikeLocationLine(line)) {
-      const loc = line.replace(/^(?:location|address|city)\s*[:-]\s*/i, "").trim();
+      const loc = cleanContactSegment(line.replace(/^(?:location|address|city)\s*[:-]\s*/i, ""));
       if (loc && !locations.some((x) => normalizeForMatch(x) === normalizeForMatch(loc))) locations.push(loc);
     }
   }
@@ -758,7 +845,8 @@ export function extractCandidateHeader(text: string): string[] {
 /** Separate the optional name from the contact line for every preview/export renderer. */
 export function splitResumeHeader(header: string[]): { name: string; contact: string } {
   const lines = header.map((line) => cleanLine(line)).filter(Boolean);
-  const name = lines[0] && !looksLikeContactLine(lines[0]) && isPersonNameLine(lines[0]) ? lines[0] : "";
+  let name = lines[0] && !looksLikeContactLine(lines[0]) && isPersonNameLine(lines[0]) ? lines[0] : "";
+  if (!name) name = lines.map(personNameFromLine).find(Boolean) ?? "";
   const contactParts = lines
     .filter((line) => line !== name)
     .flatMap(splitContactSegments)
@@ -779,7 +867,7 @@ export function parseStructuredResume(text: string): ResumeDocument {
 
   for (let index = 0; index < lines.length; index += 1) {
     const match = headingFor(lines[index] ?? "");
-    if (match) headings.push({ index, ...match });
+    if (match) headings.push({ index, ...match, rest: headingRemainder(lines[index] ?? "") });
   }
 
   if (headings.length === 0) {
@@ -846,7 +934,10 @@ export function parseStructuredResume(text: string): ResumeDocument {
   for (let index = 0; index < headings.length; index += 1) {
     const heading = headings[index];
     const end = index + 1 < headings.length ? headings[index + 1].index : lines.length;
-    const body = mergeStandaloneDates(lines.slice(heading.index + 1, end));
+    const body = mergeStandaloneDates([
+      ...(heading.rest ? [heading.rest] : []),
+      ...lines.slice(heading.index + 1, end),
+    ]);
 
     switch (heading.name) {
       case "summary":
@@ -1159,6 +1250,7 @@ export function dedupeResumeDocument(document: ResumeDocument): void {
     .map((block) => {
       const lines: string[] = [];
       for (const line of block.lines) {
+        if (/\bclick here\b/i.test(line)) continue;
         const { parts, separator } = splitListLine(line);
         const kept = parts.filter((part) => {
           const key = duplicateKey(part);
@@ -1194,7 +1286,7 @@ export function dedupeResumeDocument(document: ResumeDocument): void {
 export function ensureResumeCompleteness(document: ResumeDocument, rawText: string): void {
   const rawLines = rawText.replace(/\r\n?/g, "\n").split("\n").map((l) => cleanOcrArtifacts(l.replace(/\t/g, " "))).map(cleanLine);
   const header = splitResumeHeader(document.header);
-  const headerName = header.name;
+  let headerName = header.name;
   const headerContacts = header.contact ? splitContactSegments(header.contact) : [];
   const hasContact = (key: string) =>
     headerContacts.some((contact) => {
@@ -1209,6 +1301,8 @@ export function ensureResumeCompleteness(document: ResumeDocument, rawText: stri
     const heading = headingFor(line);
     if (heading) { inSummary = heading.name === "summary"; continue; }
     if (isNoiseLine(line) || isDateOnlyLine(line)) continue;
+    // Hyperlink display text ("LinkedIn: Click here") has no recovery value once the URL is gone.
+    if (/\bclick here\b/i.test(line) || /^(?:linkedin|github|portfolio|website|behance|dribbble)\s*:?\s*$/i.test(line)) continue;
     // The summary is rewritten during tailoring; its old prose must not leak into another section.
     if (inSummary) continue;
     if (looksLikeContactLine(line)) {
@@ -1229,8 +1323,11 @@ export function ensureResumeCompleteness(document: ResumeDocument, rawText: stri
       const lineKey = normalizeLoose(line);
       if (nameKey === lineKey || nameKey.includes(lineKey) || lineKey.includes(nameKey)) continue;
     }
-    // A name-shaped line that was not confidently accepted stays out of the body instead of becoming "content".
-    if (!headerName && isPersonNameLine(line)) continue;
+    // A confidently name-shaped line at the top becomes the header name instead of being lost.
+    if (!headerName && isPersonNameLine(line)) {
+      headerName = line;
+      continue;
+    }
     if (documentContainsLine(document, line)) continue;
 
     // Route uncaptured real content to the right section.

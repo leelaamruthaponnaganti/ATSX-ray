@@ -275,7 +275,8 @@ function skillGroupsFrom(
 
   for (const key of wanted) {
     if (accepted.some((part) => containsSkill(normalizeForMatch(part), key))) continue;
-    accepted.push(skillPhrase(key));
+    // In SKILLS keep the plain skill name; phrased variants are only for bullet prose.
+    accepted.push(displayLabel(key));
     markIfNew(key, originalNormalized, added);
   }
 
