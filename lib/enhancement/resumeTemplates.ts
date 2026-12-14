@@ -1,4 +1,4 @@
-import { certificationsSectionHeading, isDateOnlyLine, practicalSectionHeading, splitResumeHeader, type ResumeBlock, type ResumeDocument, type ResumeEntry, type ResumeSkillGroup } from "./resumeStructure.ts";
+import { achievementsSectionHeading, certificationsSectionHeading, isDateOnlyLine, practicalSectionHeading, splitResumeHeader, type ResumeBlock, type ResumeDocument, type ResumeEntry, type ResumeSkillGroup } from "./resumeStructure.ts";
 
 export type ResumeTemplateId = "classic-ats" | "modern-clean" | "fresher-entry";
 
@@ -8,7 +8,8 @@ export type ResumeSectionKey =
   | "education"
   | "skills"
   | "experienceProjects"
-  | "certificationsAchievements"
+  | "certifications"
+  | "achievements"
   | "additional";
 
 export interface ResumeTemplateDefinition {
@@ -67,21 +68,21 @@ export const RESUME_TEMPLATES: ResumeTemplateDefinition[] = [
     id: "classic-ats",
     label: "Classic ATS",
     description: "Traditional single-column ATS layout with clear section spacing.",
-    order: ["header", "summary", "education", "skills", "experienceProjects", "certificationsAchievements", "additional"],
+    order: ["header", "summary", "education", "skills", "experienceProjects", "certifications", "achievements", "additional"],
     compactDetails: false,
   },
   {
     id: "modern-clean",
     label: "Modern Clean",
     description: "Same strict ATS order with tighter, modern spacing.",
-    order: ["header", "summary", "education", "skills", "experienceProjects", "certificationsAchievements", "additional"],
+    order: ["header", "summary", "education", "skills", "experienceProjects", "certifications", "achievements", "additional"],
     compactDetails: true,
   },
   {
     id: "fresher-entry",
     label: "Fresher / Entry-Level",
     description: "Early-career emphasis while keeping the required professional section order.",
-    order: ["header", "summary", "education", "skills", "experienceProjects", "certificationsAchievements", "additional"],
+    order: ["header", "summary", "education", "skills", "experienceProjects", "certifications", "achievements", "additional"],
     compactDetails: true,
   },
 ];
@@ -96,35 +97,10 @@ function templateFor(id: ResumeTemplateId): ResumeTemplateDefinition {
   return RESUME_TEMPLATES.find((template) => template.id === id) ?? RESUME_TEMPLATES[0];
 }
 
-const SKILL_LINE_LIMIT = 160;
-
-function wrappedSkillGroups(group: ResumeSkillGroup): ResumeSkillGroup[] {
-  const wrapped: ResumeSkillGroup[] = [];
-  let label = group.label;
-  let items: string[] = [];
-
-  const flush = () => {
-    if (items.length > 0) wrapped.push({ label, items });
-    items = [];
-  };
-
-  for (const item of group.items) {
-    const candidate = `${label}: ${[...items, item].join(", ")}`;
-    if (items.length > 0 && candidate.length > SKILL_LINE_LIMIT) {
-      flush();
-      label = `${group.label} Continued`;
-    }
-    items.push(item);
-  }
-  flush();
-  return wrapped;
-}
-
 function renderSkills(groups: ResumeSkillGroup[]): string[] {
   return groups
-    .flatMap(wrappedSkillGroups)
-    .map((group) => (group.items.length > 0 ? `${group.label}: ${group.items.join(", ")}` : ""))
-    .filter(Boolean);
+    .filter((group) => group.items.length > 0)
+    .map((group) => `${group.label}: ${group.items.join(", ")}`);
 }
 
 function entryLines(entry: ResumeEntry, compactDetails: boolean): string[] {
@@ -158,10 +134,20 @@ function renderEntries(entries: ResumeEntry[], compactDetails: boolean): string[
 }
 
 function cleanAdditionalLine(line: string): string {
-  return line
-    .replace(/^(?:additional information|languages?|hobbies(?:\s*&\s*interests)?|interests|coursework)\s*[:-]\s*/i, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  return line.replace(/\s+/g, " ").trim();
+}
+
+function splitAdditionalItems(value: string): string[] {
+  return value.split(/\s*[,|;]\s*/).map((part) => part.trim()).filter(Boolean);
+}
+
+function additionalHeadingLabel(heading: string): string {
+  const upper = heading.toUpperCase();
+  if (/LANGUAGE/.test(upper)) return "Languages";
+  if (/HOBB|INTEREST|ACTIVIT/.test(upper)) return "Hobbies & Interests";
+  if (/COURSEWORK/.test(upper)) return "Coursework";
+  if (/ADDITIONAL|PERSONAL|PROFILE|OTHER|MISC/.test(upper)) return "Additional Information";
+  return heading.replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 function normalizeAdditional(document: ResumeDocument): ResumeBlock[] {
@@ -178,14 +164,24 @@ function normalizeAdditional(document: ResumeDocument): ResumeBlock[] {
   };
 
   for (const block of document.additional) {
-    const rawHeading = cleanAdditionalLine(block.heading.trim()).toUpperCase().replace(/\s*:?\s*$/, "");
-    const lines = block.lines.map((line) => cleanAdditionalLine(line.trim())).filter(Boolean);
-    if (lines.length === 0) continue;
-    if (/LANGUAGE/.test(rawHeading)) add("LANGUAGES", lines);
-    else if (/HOBB|INTEREST|ACTIVIT/.test(rawHeading)) add("HOBBIES & INTERESTS", lines);
-    else if (/COURSEWORK/.test(rawHeading)) add("COURSEWORK", lines);
-    else if (!rawHeading || /ADDITIONAL|PERSONAL|PROFILE|OTHER|MISC/.test(rawHeading)) add("ADDITIONAL INFORMATION", lines);
-    else add("ADDITIONAL INFORMATION", [`${rawHeading}: ${lines.join(" | ")}`]);
+    const rawHeading = cleanAdditionalLine(block.heading).toUpperCase().replace(/\s*:?\s*$/, "");
+    const base = /LANGUAGE/.test(rawHeading) ? "LANGUAGES"
+      : /HOBB|INTEREST|ACTIVIT/.test(rawHeading) ? "HOBBIES & INTERESTS"
+      : /COURSEWORK/.test(rawHeading) ? "COURSEWORK"
+      : /ADDITIONAL|PERSONAL|PROFILE|OTHER|MISC/.test(rawHeading) || !rawHeading ? "ADDITIONAL INFORMATION"
+      : rawHeading;
+    for (const rawLine of block.lines) {
+      const line = cleanAdditionalLine(rawLine);
+      if (!line) continue;
+      // "Hobbies: Reading Books" becomes its own label line plus items below.
+      const labeled = /^([A-Za-z][A-Za-z &/]{1,30}):\s*(.+)$/.exec(line);
+      if (labeled) {
+        const label = labeled[1].toUpperCase();
+        const items = splitAdditionalItems(labeled[2]);
+        add(label, /LANGUAGES?/.test(label) ? [items.join(", ")] : items);
+      } else if (/HOBBIES/.test(base)) add(base, splitAdditionalItems(line));
+      else add(base, [line]);
+    }
   }
   return blocks;
 }
@@ -197,13 +193,14 @@ export function buildResumeSections(document: ResumeDocument, id: ResumeTemplate
   const skills = renderSkills(document.skills);
   const practical = renderEntries([...document.experience, ...document.projects], template.compactDetails);
   const certs = document.certifications.map((line) => line.trim()).filter(Boolean);
+  const achievements = (document.achievements ?? []).map((line) => line.trim()).filter(Boolean);
   const additionalBlocks = normalizeAdditional(document);
-  const additionalLines: string[] = [];
-  additionalBlocks.forEach((block, index) => {
-    if (index > 0) additionalLines.push("");
-    if (block.heading === "ADDITIONAL INFORMATION") additionalLines.push(block.lines.join(" | "));
-    else additionalLines.push(`${block.heading}: ${block.lines.join(", ")}`);
-  });
+  // Each label sits on its own line with its items below it, never one crammed line.
+  const additionalLines = additionalBlocks.flatMap((block, index) => [
+    ...(index > 0 ? [""] : []),
+    ...(block.heading === "ADDITIONAL INFORMATION" ? [] : [additionalHeadingLabel(block.heading)]),
+    ...block.lines,
+  ]);
 
   const byKey: Record<ResumeSectionKey, ResumeRenderedSection> = {
     header: { key: "header", lines: [...(header.name ? [header.name] : []), ...(header.contact ? [header.contact] : [])] },
@@ -211,7 +208,8 @@ export function buildResumeSections(document: ResumeDocument, id: ResumeTemplate
     education: { key: "education", heading: "EDUCATION", lines: education },
     skills: { key: "skills", heading: "SKILLS", lines: skills },
     experienceProjects: { key: "experienceProjects", heading: practicalSectionHeading(document) || "EXPERIENCE", lines: practical },
-    certificationsAchievements: { key: "certificationsAchievements", heading: certificationsSectionHeading(document) || "CERTIFICATIONS", lines: certs },
+    certifications: { key: "certifications", heading: certificationsSectionHeading(document) || "CERTIFICATIONS", lines: certs },
+    achievements: { key: "achievements", heading: achievementsSectionHeading(document) || "ACHIEVEMENTS", lines: achievements },
     additional: { key: "additional", heading: "ADDITIONAL INFORMATION", lines: additionalLines },
   };
 

@@ -157,6 +157,37 @@ function makePdfPages(pages) {
   return Buffer.from(pdf, "latin1");
 }
 
+/** Single-page PDF with a real link annotation whose visible text is only "Click here". */
+function makePdfWithLink({ text, rect, url }) {
+  const escape = (value) => value.replace(/[()\\]/g, (char) => `\\${char}`);
+  const [x1, y1, x2, y2] = rect;
+  const ops = ["BT", "/F1 11 Tf"];
+  text.split("\n").forEach((line, index) => {
+    ops.push(`1 0 0 1 50 ${750 - index * 16} Tm (${escape(line)}) Tj`);
+  });
+  ops.push("ET");
+  const stream = ops.join("\n");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Annots [5 0 R] /Contents 6 0 R >>`,
+    `<< /Type /Annot /Subtype /Link /Rect [${x1} ${y1} ${x2} ${y2}] /Border [0 0 0] /A << /S /URI /URI (${escape(url)}) >> >>`,
+    `<< /Length ${Buffer.byteLength(stream, "latin1")} >>\nstream\n${stream}\nendstream`,
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [];
+  objects.forEach((body, index) => {
+    offsets.push(Buffer.byteLength(pdf, "latin1"));
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(pdf, "latin1");
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, "latin1");
+}
+
 let passed = 0;
 let failed = 0;
 function report(name, ok, detail = "") {
@@ -424,6 +455,43 @@ async function run() {
     layeredTailored.split("\n")[0] ?? "no header",
   );
 
+  const linkedPdf = makePdfWithLink({
+    text: [
+      "LEELA AMRUTHA PONNAGANTI",
+      "leela.ponnaganti@example.com | +91 98765 43210",
+      "LinkedIn: Click here",
+      "PROFESSIONAL SUMMARY",
+      "Customer support graduate with Excel and SQL skills.",
+      "SKILLS",
+      "Excel, SQL",
+    ].join("\n"),
+    rect: [50, 714, 160, 732],
+    url: "https://www.linkedin.com/in/leela-ponnaganti",
+  });
+  const linkedPdfResponse = await postForm("/api/analyze", linkedPdf, jd, "linked.pdf");
+  const linkedPdfData = await safeJson(linkedPdfResponse);
+  const linkedRaw = linkedPdfData?.xray?.rawText ?? "";
+  report(
+    "PDF link annotations recover hidden LinkedIn/GitHub URLs",
+    linkedPdfResponse.status === 200 && linkedRaw.includes("https://www.linkedin.com/in/leela-ponnaganti"),
+    `status ${linkedPdfResponse.status}`,
+  );
+  const linkedEnhance = await postJson("/api/enhance", {
+    resumeText: linkedRaw,
+    jobDescription: jd,
+    targetRole: "Customer Support Associate",
+    targetCompany: "HelpCo",
+    experienceLevel: "Fresher / Graduate",
+  });
+  const linkedTailored = (await safeJson(linkedEnhance))?.enhancedText ?? "";
+  report(
+    "Tailored header shows the real profile link instead of 'Click here'",
+    linkedEnhance.status === 200 &&
+      linkedTailored.includes("https://www.linkedin.com/in/leela-ponnaganti") &&
+      !/click here/i.test(linkedTailored),
+    linkedTailored.split("\n")[1] ?? "no header",
+  );
+
   const twoColPdf = makePdfPages([
     [
       ["LEELA AMRUTHA PONNAGANTI", 170, 760],
@@ -601,7 +669,7 @@ async function run() {
   const tailoredText = graduateTailored?.enhancedText ?? "";
   const { parseStructuredResume } = await import("../lib/enhancement/resumeStructure.ts");
   const { RESUME_TEMPLATES, renderStructuredResume, renderStructuredResumeMarkdown } = await import("../lib/enhancement/resumeTemplates.ts");
-  const requiredCanonicalHeadings = ["PROFESSIONAL SUMMARY", "EDUCATION", "SKILLS", "HACKATHONS / COURSEWORK", "CERTIFICATIONS / ACHIEVEMENTS"];
+  const requiredCanonicalHeadings = ["PROFESSIONAL SUMMARY", "EDUCATION", "SKILLS", "HACKATHONS / COURSEWORK", "CERTIFICATIONS", "ACHIEVEMENTS"];
   const realFacts = [
     "Aarav Sharma",
     "HTML",
@@ -865,6 +933,79 @@ Support Associate - HelpCo
       /^EXPERIENCE$/m.test(duplicateText) &&
       !/EXPERIENCE \/ PROJECTS/.test(duplicateText),
     `bullets ${(duplicateText.match(/Handled customer tickets\./g) || []).length}, header "${duplicateHeader}"`,
+  );
+
+  const focusRes = await postJson("/api/enhance", {
+    resumeText: `Deepa Rao
+deepa.rao@example.com
+
+TECHNICAL SKILLS
+Python, SQL, HTML, C
+
+SOFT SKILLS
+Communication, Time Management
+
+ADDITIONAL INFORMATION
+Hobbies: Reading books, Listening to music`,
+    jobDescription: "Python fullstack developer role using Python, SQL, HTML and REST APIs.",
+    targetRole: "Python Fullstack Developer",
+    targetCompany: "Nimbus",
+    experienceLevel: "Fresher / Graduate",
+    missingKeywords: ["Python", "SQL"],
+  });
+  const focusText = (await safeJson(focusRes))?.enhancedText ?? "";
+  report(
+    "Target-role skills kept, off-role languages filtered",
+    focusRes.status === 200 &&
+      /^Technical Skills:.*Python/m.test(focusText) &&
+      /^Soft Skills:.*Communication/m.test(focusText) &&
+      !/^Soft Skills:.*Python/m.test(focusText) &&
+      !/\bC\b/.test(focusText),
+    focusText.split(/\n/).find((line) => line.startsWith("Technical Skills")) ?? "no skills line",
+  );
+  report(
+    "Additional info labels sit on their own line above items",
+    /^Hobbies(?: & Interests)?$/m.test(focusText) &&
+      /^Reading books$/m.test(focusText) &&
+      !/Hobbies:\s*Reading books/.test(focusText),
+    focusText.split(/\n/).filter(Boolean).slice(-3).join(" | "),
+  );
+
+  const layoutRes = await postJson("/api/enhance", {
+    resumeText: `Kiran Das
+kiran.das@example.com
+
+EDUCATION
+Aditya Degree College, Bangalore | 2021 - 2024
+BCA
+CGPA: 8.4/10
+
+EXPERIENCE
+Developer Intern - TechNova
+- □ Delivered Gained hands-on experience building APIs.`,
+    jobDescription: "Developer role using Python and REST APIs.",
+    targetRole: "Software Developer",
+    targetCompany: "TechNova",
+    experienceLevel: "Fresher / Graduate",
+    missingKeywords: [],
+  });
+  const layoutText = (await safeJson(layoutRes))?.enhancedText ?? "";
+  const eduLines = layoutText.split("\n");
+  const instituteAt = eduLines.findIndex((line) => /Aditya Degree College/.test(line));
+  const degreeAt = eduLines.findIndex((line) => /^BCA$/m.test(line));
+  const cgpaAt = eduLines.findIndex((line) => /^CGPA:/m.test(line));
+  report(
+    "Education renders institution, then degree, then CGPA",
+    layoutRes.status === 200 && instituteAt >= 0 && degreeAt > instituteAt && cgpaAt > degreeAt,
+    `institute@${instituteAt} degree@${degreeAt} cgpa@${cgpaAt}`,
+  );
+  report(
+    "Box glyphs become bullets and glued verbs collapse",
+    layoutRes.status === 200 &&
+      !/[□\u25a1]/.test(layoutText) &&
+      !/Delivered Gained/i.test(layoutText) &&
+      eduLines.includes("- Gained hands-on experience building APIs."),
+    eduLines.find((line) => /hands-on experience/.test(line)) ?? "no bullet",
   );
 
   const projectOnlyRes = await postJson("/api/enhance", {

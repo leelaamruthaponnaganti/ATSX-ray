@@ -19,8 +19,10 @@ import type { EnhanceRequest } from "../types";
 import {
   applyWeakReplacements,
   chooseVerb,
+  collapseLeadingVerbs,
   isStrongBulletStarter,
   polishBullet,
+  stripBulletMarker,
 } from "./bulletStyle";
 import { dedupeResumeDocument, emptyResumeDocument, parseStructuredResume, type ResumeSkillGroup } from "./resumeStructure";
 import { DEFAULT_RESUME_TEMPLATE, renderStructuredResume } from "./resumeTemplates";
@@ -113,6 +115,63 @@ function containsSkill(normalizedText: string, key: string): boolean {
   });
 }
 
+// Always-kept fundamentals: proven by the resume and useful for any software role.
+const CORE_SKILL_KEYS = new Set([
+  "html",
+  "css",
+  "sql",
+  "javascript",
+  "typescript",
+  "python",
+  "git",
+  "rest api",
+  "web applications",
+  "oop",
+  "data structures",
+  "dbms",
+]);
+
+// Languages that have no synonym group, so an off-role one must be matched directly.
+const OFF_ROLE_LANGUAGE_ITEMS = new Set(["c", "c programming", "assembly", "perl"]);
+
+/** Skill keys the target role and job description actually ask for. */
+function relevantSkillKeys(input: EnhanceRequest): Set<string> {
+  const keys = new Set(extractKeywords(input.jobDescription).map((keyword) => keyword.key));
+  for (const keyword of input.missingKeywords) {
+    const key = canonicalFor(normalizeForMatch(keyword));
+    if (key) keys.add(key);
+  }
+  for (const token of normalizeForMatch(input.targetRole).split(/\s+/)) {
+    const key = canonicalFor(token);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
+/**
+ * Keep resume skills that matter for the target role. Soft skills, tools,
+ * core fundamentals and unknown-but-real resume items stay; an off-role
+ * language (say C for a Python fullstack role) is dropped.
+ */
+function pruneOffRoleSkills(groups: ResumeSkillGroup[], input: EnhanceRequest): ResumeSkillGroup[] {
+  const relevant = relevantSkillKeys(input);
+  if (relevant.size === 0) return groups;
+  const roleText = ` ${normalizeForMatch(`${input.targetRole} ${input.jobDescription} ${input.missingKeywords.join(" ")}`)} `;
+  return groups
+    .map((group) => ({
+      label: group.label,
+      items: group.items.filter((item) => {
+        const rawKey = normalizeForMatch(item);
+        if (OFF_ROLE_LANGUAGE_ITEMS.has(rawKey)) return roleText.includes(` ${rawKey} `);
+        const key = canonicalFor(rawKey);
+        if (!key) return true;
+        if (categoryFor(key) === "soft" || TOOL_SKILL_KEYS.has(key) || CORE_SKILL_KEYS.has(key)) return true;
+        return relevant.has(key);
+      }),
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
 function markIfNew(key: string, originalNormalized: string, added: Set<string>): void {
   if (!containsSkill(originalNormalized, key)) added.add(key);
 }
@@ -170,7 +229,7 @@ function rewriteBullet(
   originalNormalized: string,
   added: Set<string>,
 ): string {
-  let clean = applyWeakReplacements(raw.trim());
+  let clean = collapseLeadingVerbs(applyWeakReplacements(stripBulletMarker(raw)));
   if (/realtime application\b/i.test(clean)) clean = clean.replace(/realtime application\b/i, "real-time application");
   if (/real-time application\b/i.test(clean) && skillKeys.includes("web applications")) {
     clean = clean.replace(/real-time application\b/i, "real-time web application");
@@ -238,7 +297,7 @@ function skillGroupLabel(value: string, preserveAllOriginal: boolean): string {
   if (categoryFor(key) === "soft") return "Soft Skills";
   if (SUPPORT_SKILL_KEYS.has(key) || /customer|incident|ticket|support|chat/i.test(value)) return "Customer Support";
   if (TOOL_SKILL_KEYS.has(key)) return "Tools";
-  return "Technical";
+  return "Technical Skills";
 }
 
 function skillGroupsFrom(
@@ -316,9 +375,11 @@ function gerundize(phrase: string): string {
 }
 
 function cleanFocusLine(value: string): string {
-  return value
-    .replace(/^[-•*●▪◦▸►‣–—\d.)\s]+/, "")
-    .replace(/^(?:responsible for|worked on|helped with|helping with|assisted with|assisted in|participated in|involved in)\s+/i, "")
+  const cleaned = collapseLeadingVerbs(
+    stripBulletMarker(value)
+      .replace(/^(?:responsible for|worked on|helped with|helping with|assisted with|assisted in|participated in|involved in)\s+/i, ""),
+  );
+  return cleaned
     .replace(/\s+using these (?:tools|technologies|tech stack|frameworks)\b/i, "")
     .replace(/[.]$/, "")
     .slice(0, 120);
@@ -384,16 +445,18 @@ function buildSummary(
     .map(displayLabel);
   const qualification = qualificationPhrase(sections);
   const focus = focusFrom(sections);
+  // "Gained hands-on experience building APIs" already says it; do not repeat it.
+  const focusPhrase = gerundize(focus.replace(/^\S+\s+hands-on experience\b\s*/i, ""));
   const start =
     (qualification && `${qualification} graduate`) ||
     (input.experienceLevel === "Fresher / Graduate" ? "Recent graduate" : "Professional");
   const strengths = demonstrated.length > 0
     ? `with practical skills in ${joinWithAnd(demonstrated)}`
     : focus
-      ? `with hands-on experience in ${gerundize(focus)}`
+      ? `with hands-on experience in ${focusPhrase}`
       : "with a practical, job-ready foundation";
   const proof = demonstrated.length > 0 && focus
-    ? ` Demonstrated through ${gerundize(focus)}.`
+    ? ` Demonstrated through ${focusPhrase}.`
     : " Ready to contribute reliably and learn quickly in a professional environment.";
   const summary = `${start} ${strengths}.${proof}`;
   return stripCompanyMentions(summary, input.targetCompany).replace(/^[+\-*/:|\s]+/, "").trim();
@@ -430,8 +493,10 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
   document.summary = buildSummary(sections, input, skillKeys, originalNormalized) || source.summary;
   document.education = source.education.slice();
   document.certifications = source.certifications.slice();
+  document.achievements = (source.achievements ?? []).slice();
   document.projectsHeading = source.projectsHeading;
   document.certificationsHeading = source.certificationsHeading ?? "";
+  document.achievementsHeading = source.achievementsHeading ?? "";
   document.additional = source.additional.map((b) => ({ heading: b.heading, lines: b.lines.slice() }));
   document.experience = source.experience.map((e) => ({ ...e, details: e.details.slice(), bullets: e.bullets.slice() }));
   document.projects = source.projects.map((e) => ({ ...e, details: e.details.slice(), bullets: e.bullets.slice() }));
@@ -454,11 +519,11 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
     first.label = "Soft Skills";
     for (let i = 1; i < soft.length; i++) { for (const item of soft[i].items) { if (!first.items.some((v) => normalizeForMatch(v) === normalizeForMatch(item))) first.items.push(item); } soft[i].items = []; }
   }
-  document.skills = mergedSkills.filter((g) => g.items.length > 0);
-  if (document.skills.length === 0) document.skills = source.skills;
+  document.skills = pruneOffRoleSkills(mergedSkills.filter((g) => g.items.length > 0), input);
+  if (document.skills.length === 0) document.skills = mergedSkills.filter((g) => g.items.length > 0);
 
   let bulletCount = 0;
-  const seenCert = new Set(document.certifications.map((v) => normalizeForMatch(v.replace(/^[-•]\s+/, ""))));
+  const seenAchievement = new Set(document.achievements.map((v) => normalizeForMatch(v.replace(/^[-•]\s+/, ""))));
   // Rewrite practical bullets using section evidence, but never drop source entries.
   const rewrittenExperience: typeof document.experience = [];
   const rewrittenProjects: typeof document.projects = [];
@@ -475,16 +540,16 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
         if (!key) return;
         const originalKey = normalizeForMatch((originals[index] ?? "").replace(/^[-•]\s+/, ""));
         const target = originalKey
-          ? document.certifications.findIndex((value) => normalizeForMatch(value.replace(/^[-•]\s+/, "")) === originalKey)
+          ? document.achievements.findIndex((value) => normalizeForMatch(value.replace(/^[-•]\s+/, "")) === originalKey)
           : -1;
         // Rewrite the existing achievement in place; never keep both versions.
         if (target >= 0) {
-          document.certifications[target] = line;
+          document.achievements[target] = line;
           return;
         }
-        if (seenCert.has(key)) return;
-        seenCert.add(key);
-        document.certifications.push(line);
+        if (seenAchievement.has(key)) return;
+        seenAchievement.add(key);
+        document.achievements.push(line);
       });
       continue;
     }
@@ -500,6 +565,7 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
     document.projects = source.projects;
   }
   if (document.certifications.length === 0) document.certifications = source.certifications;
+  if (document.achievements.length === 0) document.achievements = source.achievements ?? [];
   if (document.header.length === 0) document.header = source.header;
 
   dedupeResumeDocument(document);

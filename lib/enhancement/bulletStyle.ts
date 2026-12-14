@@ -1,6 +1,6 @@
 import { ACTION_VERB_STARTERS } from "../constants.ts";
 
-export const BULLET_PREFIX = /^\s*(?:[-•*●▪◦]|\d+[.)])\s+(.+)$/;
+export const BULLET_PREFIX = /^\s*(?:[-•*●▪◦▫■□\u2610]|\d+[.)])\s+(.+)$/;
 
 const WEAK_REPLACEMENTS: [RegExp, string][] = [
   [/\bresponsible for\b/gi, "delivered"],
@@ -39,10 +39,31 @@ const ACCEPTED_VERBS = new Set([
   // Common past-tense starters that are strong enough and must not get a second verb.
   "handled",
   "fixed",
+  "gained",
+  "earned",
+  "completed",
+  "learned",
+  "achieved",
+  "attended",
+  // Irregular past tense, common in achievement lines ("Won first prize").
+  "won",
+  "led",
+  "built",
+  "wrote",
+  "made",
+  "ran",
+  "spoke",
+  "taught",
+  "grew",
 ]);
 
 export function stripBulletMarker(value: string): string {
-  return BULLET_PREFIX.exec(value.trim())?.[1]?.trim() ?? value.trim();
+  let text = value.trim();
+  // Extraction often stacks markers ("- □ text"); strip every layer.
+  for (let inner = BULLET_PREFIX.exec(text)?.[1]?.trim(); inner; inner = BULLET_PREFIX.exec(text)?.[1]?.trim()) {
+    text = inner;
+  }
+  return text;
 }
 
 export function applyWeakReplacements(value: string): string {
@@ -79,9 +100,18 @@ export function polishBullet(value: string): string {
   return `${sentenceCase(value).replace(/[.;,]+$/, "")}.`;
 }
 
+/** "Delivered Gained hands-on..." -> "Gained hands-on..." */
+export function collapseLeadingVerbs(value: string): string {
+  const match = /^([A-Za-z]+)\s+([A-Za-z]+)\b/.exec(value);
+  if (!match) return value;
+  const first = match[1].toLowerCase();
+  const second = match[2].toLowerCase();
+  return ACCEPTED_VERBS.has(first) && ACCEPTED_VERBS.has(second) ? value.slice(match[1].length).trim() : value;
+}
+
 /** Ensure a rewritten bullet leads with a real action verb without changing its facts. */
 export function forceStrongStart(raw: string): string {
-  const clean = applyWeakReplacements(stripBulletMarker(raw));
+  const clean = collapseLeadingVerbs(applyWeakReplacements(stripBulletMarker(raw)));
   if (!clean) return clean;
   const started = isStrongBulletStarter(clean) ? clean : `${chooseVerb(clean)} ${clean}`;
   return polishBullet(started);

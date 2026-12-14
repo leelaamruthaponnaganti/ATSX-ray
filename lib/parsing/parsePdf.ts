@@ -190,9 +190,29 @@ function stripRepeatedPageFurniture(pages: string[][]): string[][] {
   });
 }
 
+interface PdfLink {
+  rect: number[];
+  url: string;
+}
+
+function linksFromAnnotations(annotations: unknown[]): PdfLink[] {
+  const links: PdfLink[] = [];
+  for (const raw of annotations) {
+    const annotation = raw as { subtype?: unknown; url?: unknown; unsafeUrl?: unknown; rect?: unknown };
+    if (annotation.subtype !== "Link") continue;
+    const url = typeof annotation.url === "string" ? annotation.url : typeof annotation.unsafeUrl === "string" ? annotation.unsafeUrl : "";
+    if (!/^https?:\/\//i.test(url)) continue;
+    const rect = Array.isArray(annotation.rect) ? annotation.rect.map(Number) : [];
+    if (rect.length !== 4 || rect.some((value) => !Number.isFinite(value))) continue;
+    links.push({ rect, url: url.replace(/[),.;]+$/, "") });
+  }
+  return links;
+}
+
 async function pageLines(page: {
   getTextContent: () => Promise<{ items?: unknown[] }>;
-}): Promise<string[]> {
+  getAnnotations?: () => Promise<unknown[]>;
+}): Promise<{ lines: string[]; links: string[] }> {
   const content = await page.getTextContent();
   const pieces: TextPiece[] = [];
   for (const raw of content.items ?? []) {
@@ -207,7 +227,10 @@ async function pageLines(page: {
     pieces.push({ text, x, end: x + width, y });
   }
   const rows = buildRows(pieces);
-  return cleanPageLines(linesFromRows(rows, detectColumnGutter(rows)));
+  const links = typeof page.getAnnotations === "function"
+    ? linksFromAnnotations(await page.getAnnotations()).map((link) => link.url)
+    : [];
+  return { lines: cleanPageLines(linesFromRows(rows, detectColumnGutter(rows))), links };
 }
 
 /**
@@ -235,15 +258,22 @@ export async function parsePdf(input: Uint8Array): Promise<PdfExtraction> {
     }
 
     const pages: string[][] = [];
+    const annotationLinks: string[] = [];
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
       const page = await withTimeout(pdf.getPage(pageNumber), PARSE_TIMEOUT_MS);
-      pages.push(await withTimeout(pageLines(page), PARSE_TIMEOUT_MS));
+      const extracted = await withTimeout(pageLines(page), PARSE_TIMEOUT_MS);
+      pages.push(extracted.lines);
+      for (const link of extracted.links) {
+        if (!annotationLinks.some((value) => value.toLowerCase() === link.toLowerCase())) annotationLinks.push(link);
+      }
       if (typeof page.cleanup === "function") page.cleanup();
     }
 
     const cleaned = stripRepeatedPageFurniture(pages);
+    const body = cleaned.map((lines) => lines.join("\n")).filter((page) => page.trim()).join("\n\n");
+    // Annotation-only links ("Click here") have no visible URL, so they lead the text where the header scans.
     return {
-      text: cleaned.map((lines) => lines.join("\n")).filter((page) => page.trim()).join("\n\n"),
+      text: [annotationLinks.join("\n"), body].filter(Boolean).join("\n\n"),
       pages: pdf.numPages,
     };
   } catch (error) {
