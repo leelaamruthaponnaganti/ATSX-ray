@@ -22,7 +22,7 @@ import {
   isStrongBulletStarter,
   polishBullet,
 } from "./bulletStyle";
-import { emptyResumeDocument, ensureResumeCompleteness, parseStructuredResume, type ResumeSkillGroup } from "./resumeStructure";
+import { dedupeResumeDocument, emptyResumeDocument, parseStructuredResume, type ResumeSkillGroup } from "./resumeStructure";
 import { DEFAULT_RESUME_TEMPLATE, renderStructuredResume } from "./resumeTemplates";
 
 export interface TailorOutput {
@@ -98,15 +98,24 @@ function toSkillKeys(values: string[]): string[] {
   return result;
 }
 
-function pickSkills(input: EnhanceRequest): string[] {
-  const jdKeys = extractKeywords(input.jobDescription).map((keyword) => keyword.key);
-  return toSkillKeys([...input.missingKeywords, ...jdKeys]).slice(0, 10);
+function pickSkills(input: EnhanceRequest, resumeText: string, resumeSkills: ResumeSkillGroup[]): string[] {
+  const resumeNormalized = normalizeForMatch(resumeText);
+  const supported = (key: string) => containsSkill(resumeNormalized, key);
+  // Only skills the resume already proves: no JD-only or missing-keyword injection.
+  const fromResume = resumeSkills
+    .flatMap((group) => group.items)
+    .map((item) => canonicalFor(normalizeForMatch(item)) ?? normalizeForMatch(item));
+  const fromJd = extractKeywords(input.jobDescription).map((keyword) => keyword.key);
+  const fromRequest = input.missingKeywords.map((keyword) => canonicalFor(normalizeForMatch(keyword)) ?? normalizeForMatch(keyword));
+  return toSkillKeys([...fromResume, ...fromJd, ...fromRequest].filter(supported)).slice(0, 10);
 }
 
 function containsSkill(normalizedText: string, key: string): boolean {
+  const padded = ` ${normalizedText} `;
   return aliasesFor(key).some((alias) => {
     const normalizedAlias = normalizeForMatch(alias);
-    return normalizedAlias.length > 0 && normalizedText.includes(normalizedAlias);
+    // Whole-token match: "ts" must not hit "reports", "r" must not hit every word.
+    return normalizedAlias.length > 0 && padded.includes(` ${normalizedAlias} `);
   });
 }
 
@@ -185,11 +194,14 @@ function rewriteBullet(
   if (VAGUE_TOOL_PATTERN.test(clean)) {
     const tools = relevantBulletSkills(clean, skillKeys).slice(0, 2);
     const fallback = skillKeys.filter((key) => categoryFor(key) !== "soft").slice(0, 2);
-    const selected = tools.length > 0 ? tools : fallback;
+    // Never re-word a bullet with a skill it already mentions.
+    const selected = (tools.length > 0 ? tools : fallback)
+      .filter((key) => !containsSkill(normalizeForMatch(clean), key))
+      .slice(0, 2);
     VAGUE_TOOL_PATTERN.lastIndex = 0;
     clean = selected.length > 0
       ? clean.replace(VAGUE_TOOL_PATTERN, `utilizing ${joinWithAnd(selected.map(skillPhrase))}`)
-      : clean.replace(VAGUE_TOOL_PATTERN, "");
+      : clean.replace(VAGUE_TOOL_PATTERN, "").replace(/\s{2,}/g, " ").replace(/\s+([.,;:])/g, "$1");
     for (const key of selected) markIfNew(key, originalNormalized, added);
   }
   return polishBullet(clean);
@@ -282,6 +294,36 @@ function skillGroupsFrom(
   return groups;
 }
 
+const GERUNDS: Record<string, string> = {
+  built: "building",
+  led: "leading",
+  made: "making",
+  wrote: "writing",
+  won: "winning",
+  ran: "running",
+  took: "taking",
+  gave: "giving",
+  got: "getting",
+  set: "setting",
+  put: "putting",
+  did: "doing",
+  was: "being",
+  drew: "drawing",
+  chose: "choosing",
+  drove: "driving",
+  spoke: "speaking",
+  taught: "teaching",
+};
+
+/** "designed a site" -> "designing a site" so the summary reads as a phrase, not a past-tense clause. */
+function gerundize(phrase: string): string {
+  const [first = "", ...rest] = phrase.trim().split(/\s+/);
+  const lower = first.toLowerCase();
+  const verb = GERUNDS[lower]
+    ?? (lower.endsWith("ied") ? `${lower.slice(0, -3)}ying` : lower.endsWith("ed") && lower.length > 3 ? `${lower.slice(0, -2)}ing` : lower);
+  return [verb, ...rest].join(" ");
+}
+
 function cleanFocusLine(value: string): string {
   return value
     .replace(/^[-•*●▪◦▸►‣–—\d.)\s]+/, "")
@@ -369,7 +411,7 @@ function buildSummary(
     ? `hands-on strengths in ${joinWithAnd(demonstrated)}`
     : (() => {
         const focus = focusFrom(sections);
-        return focus ? `a practical background centred on ${focus.charAt(0).toLowerCase()}${focus.slice(1)}` : "a practical, role-relevant background";
+        return focus ? `a practical background centred on ${gerundize(focus)}` : "a practical, role-relevant background";
       })();
   const goalRole = roleType.replace(/\s+/g, " ");
   const safeRole = roleType.replace(/^[+\-*/:|\s]+/, "").trim() || "Professional";
@@ -398,7 +440,7 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
   // Always parse the full raw extracted resume text (never partial slices).
   const source = parseStructuredResume(input.resumeText);
   const sections = splitResumeSections(input.resumeText);
-  const skillKeys = pickSkills(input);
+  const skillKeys = pickSkills(input, input.resumeText, source.skills);
   const originalNormalized = normalizeForMatch(input.resumeText);
   const added = new Set<string>();
   const changes: string[] = [];
@@ -409,12 +451,14 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
   document.summary = buildSummary(sections, input, skillKeys, originalNormalized) || source.summary;
   document.education = source.education.slice();
   document.certifications = source.certifications.slice();
-  document.projectsHeading = source.projectsHeading || "EXPERIENCE / PROJECTS / HACKATHONS";
+  document.projectsHeading = source.projectsHeading;
+  document.certificationsHeading = source.certificationsHeading ?? "";
   document.additional = source.additional.map((b) => ({ heading: b.heading, lines: b.lines.slice() }));
   document.experience = source.experience.map((e) => ({ ...e, details: e.details.slice(), bullets: e.bullets.slice() }));
   document.projects = source.projects.map((e) => ({ ...e, details: e.details.slice(), bullets: e.bullets.slice() }));
 
   const mergedSkills = mergeGroups([
+    ...source.skills.map((group) => ({ label: group.label, items: [...group.items] })),
     ...skillGroupsFrom(sectionText(sections, ["skills"]), skillKeys, originalNormalized, added, false),
     ...skillGroupsFrom(sectionText(sections, ["personalSkills"]), skillKeys, originalNormalized, added, true),
   ]);
@@ -445,14 +489,24 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
     bulletCount += rewritten.bulletCount;
 
     if (section.name === "achievements") {
-      for (const raw of rewritten.text.split(/\n/)) {
-        const line = raw.trim();
-        if (!line) continue;
+      const originals = section.text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+      const rewrittenLines = rewritten.text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+      rewrittenLines.forEach((line, index) => {
         const key = normalizeForMatch(line.replace(/^[-•]\s+/, ""));
-        if (!key || seenCert.has(key)) continue;
+        if (!key) return;
+        const originalKey = normalizeForMatch((originals[index] ?? "").replace(/^[-•]\s+/, ""));
+        const target = originalKey
+          ? document.certifications.findIndex((value) => normalizeForMatch(value.replace(/^[-•]\s+/, "")) === originalKey)
+          : -1;
+        // Rewrite the existing achievement in place; never keep both versions.
+        if (target >= 0) {
+          document.certifications[target] = line;
+          return;
+        }
+        if (seenCert.has(key)) return;
         seenCert.add(key);
-        document.certifications.push(line.startsWith("- ") ? line : line);
-      }
+        document.certifications.push(line);
+      });
       continue;
     }
 
@@ -469,7 +523,7 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
   if (document.certifications.length === 0) document.certifications = source.certifications;
   if (document.header.length === 0) document.header = source.header;
 
-  ensureResumeCompleteness(document, input.resumeText);
+  dedupeResumeDocument(document);
 
   const enhancedText = renderStructuredResume(document, DEFAULT_RESUME_TEMPLATE);
   const normalizedEnhanced = normalizeForMatch(enhancedText);
@@ -478,9 +532,9 @@ export function tailorResume(input: EnhanceRequest): TailorOutput {
   changes.push("Preserved your real resume sections and rebuilt them into a strict top-to-bottom ATS layout (header first).");
   changes.push(`Rewrote ${bulletCount} existing bullet${bulletCount === 1 ? "" : "s"} in place with stronger action verbs.`);
   if (keywordsWoven.length > 0) {
-    changes.push(`Added ${keywordsWoven.length} genuine JD skill${keywordsWoven.length === 1 ? "" : "s"}: ${keywordsWoven.join(", ")}.`);
+    changes.push(`Emphasised ${keywordsWoven.length} JD skill${keywordsWoven.length === 1 ? "" : "s"} already supported by your resume: ${keywordsWoven.join(", ")}.`);
   }
-  changes.push("Kept the summary candidate-focused (no target company name) and removed declaration/spacing noise without inventing facts.");
+  changes.push("Used only facts already in your resume; no new employers, degrees, experience or skills were invented.");
 
   return { enhancedText, changes, keywordsWoven };
 }

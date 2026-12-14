@@ -1,5 +1,5 @@
 import { normalizeForMatch } from "../text/normalize.ts";
-import { canonicalFor, categoryFor, isJunkSkillTerm } from "../text/synonyms.ts";
+import { canonicalFor, categoryFor, displayLabel, isJunkSkillTerm } from "../text/synonyms.ts";
 import { BULLET_PREFIX, forceStrongStart, applyWeakReplacements } from "./bulletStyle.ts";
 
 export interface ResumeSkillGroup {
@@ -27,6 +27,7 @@ export interface ResumeDocument {
   projects: ResumeEntry[];
   projectsHeading: string;
   certifications: string[];
+  certificationsHeading?: string;
   additional: ResumeBlock[];
 }
 
@@ -59,7 +60,7 @@ const PROJECTS =
   /^(?:(?:personal|selected|academic|key|major|college)\s+)?projects?(?:\s*(?:&|and)\s*(?:achievements?|hackathons?))?\b|^(?:hackathons?|practical\s+experience|academic\s+projects?)\b/i;
 const ACHIEVEMENTS = /^(?:(?:key|notable|academic|extra[\s-]?curricular)\s+)?(?:achievements?|awards?|honou?rs?|accomplishments?)\b/i;
 const EDUCATION = /^(?:education(?:al)?(?:\s+(?:background|qualification|qualifications|details))?|academic\s+(?:background|qualification|qualifications|details)|qualifications?|educational\s+qualifications?)\b/i;
-const CERTIFICATIONS = /^(?:certifications?|certificates?|licenses?|licences?|courses?(?:\s*(?:&|and)\s*(?:certifications?|achievements?))?|training(?:\s*(?:&|and)\s*certifications?)?)\b|^(?:certifications?|certificates?)\s*(?:&|and)\s*(?:achievements?|awards?)\b/i;
+const CERTIFICATIONS = /^(?:certifications?|certificates?|licenses?|licences?|courses?(?:\s*(?:&|and|\/)\s*(?:certifications?|achievements?))?|training(?:\s*(?:&|and|\/)\s*certifications?)?)\b|^(?:certifications?|certificates?)\s*(?:&|and|\/)\s*(?:achievements?|awards?)\b/i;
 const LANGUAGES = /^(?:languages?(?:\s+known)?|language\s+proficiency|spoken\s+languages?)\b/i;
 const INTERESTS = /^(?:(?:hobbies|interests|activities)(?:\s*(?:&|and)\s*(?:hobbies|interests|activities))?|hobbies?\s*(?:&|and)\s*interests?)\b/i;
 const ADDITIONAL = /^(?:additional|personal|other|miscellaneous)\s+(?:information|details|info)\b/i;
@@ -96,10 +97,59 @@ export function emptyResumeDocument(): ResumeDocument {
     skills: [],
     experience: [],
     projects: [],
-    projectsHeading: "EXPERIENCE / PROJECTS / HACKATHONS",
+    projectsHeading: "",
     certifications: [],
+    certificationsHeading: "",
     additional: [],
   };
+}
+
+const PRACTICAL_LABEL_ORDER = ["EXPERIENCE", "PROJECTS", "HACKATHONS", "COURSEWORK", "ACHIEVEMENTS"];
+
+function normalizePracticalLabel(label: string): string {
+  const upper = label.toUpperCase();
+  const found: string[] = [];
+  if (/EXPERIENCE/.test(upper)) found.push("EXPERIENCE");
+  if (/PROJECT/.test(upper)) found.push("PROJECTS");
+  if (/HACKATHON/.test(upper)) found.push("HACKATHONS");
+  if (/COURSE\s?WORK/.test(upper)) found.push("COURSEWORK");
+  if (/ACHIEVEMENT|AWARD|HONOU?R|ACCOMPLISHMENT/.test(upper)) found.push("ACHIEVEMENTS");
+  return found.join(" / ");
+}
+
+function certificationLabelsFrom(label: string): string[] {
+  const upper = label.toUpperCase();
+  const found: string[] = [];
+  if (/CERTIF/.test(upper)) found.push("CERTIFICATIONS");
+  if (/ACHIEVEMENT|AWARD|HONOU?R|ACCOMPLISHMENT/.test(upper)) found.push("ACHIEVEMENTS");
+  return found;
+}
+
+function orderedLabels(labels: string[], order: string[]): string {
+  const present = new Set(
+    labels
+      .flatMap((label) => label.split(/\s*\/\s*/))
+      .map((label) => label.trim().toUpperCase())
+      .filter(Boolean),
+  );
+  return order.filter((label) => present.has(label)).join(" / ");
+}
+
+/** Heading that matches the practical content that actually exists. */
+export function practicalSectionHeading(document: ResumeDocument): string {
+  const stored = orderedLabels((document.projectsHeading || "").split(/\s*\/\s*/), PRACTICAL_LABEL_ORDER);
+  if (stored) return stored;
+  if (document.experience.length > 0 && document.projects.length > 0) return "EXPERIENCE / PROJECTS";
+  if (document.experience.length > 0) return "EXPERIENCE";
+  if (document.projects.length > 0) return "PROJECTS";
+  return "";
+}
+
+/** Heading that matches the certifications/achievements content that actually exists. */
+export function certificationsSectionHeading(document: ResumeDocument): string {
+  const stored = orderedLabels((document.certificationsHeading || "").split(/\s*\/\s*/), ["CERTIFICATIONS", "ACHIEVEMENTS"]);
+  if (stored) return stored;
+  return document.certifications.length > 0 ? "CERTIFICATIONS & ACHIEVEMENTS" : "";
 }
 
 function cleanLine(line: string): string {
@@ -167,8 +217,9 @@ function isInstitutionLine(line: string): boolean {
   if (!clean || clean.length > 120) return false;
   if (looksLikeContactLine(clean) || isDeclarationLine(clean)) return false;
   if (!/\b(university|college|school|institute|academy|polytechnic)\b/i.test(clean)) return false;
-  // "Final-year B.Tech student at XYZ College" is prose, not an education record.
-  return !/\b(?:student|final[- ]year|pursuing|aspiring|seeking|looking for)\b/i.test(clean);
+  // "Final-year B.Tech student at XYZ College" or "Developed an app for college project" is prose, not an institution record.
+  if (looksLikeProjectOrExperienceLine(clean)) return false;
+  return !/\b(?:student|final[- ]year|pursuing|aspiring|seeking|looking for|project|application|using these tools)\b/i.test(clean);
 }
 
 function looksLikeSkillLine(line: string): boolean {
@@ -227,10 +278,10 @@ function headingFor(line: string): { name: SectionName; label: string } | null {
   if (PROGRAMMING_LANGUAGES.test(clean)) return { name: "skills", label: "SKILLS" };
   if (SKILLS.test(clean)) return { name: "skills", label: "SKILLS" };
   if (EXPERIENCE.test(clean)) return { name: "experience", label: "EXPERIENCE" };
-  if (PROJECTS.test(clean)) return { name: "projects", label: /hackathon/i.test(clean) ? "HACKATHONS" : "PROJECTS" };
+  if (PROJECTS.test(clean)) return { name: "projects", label: clean.toUpperCase() };
   if (ACHIEVEMENTS.test(clean)) return { name: "achievements", label: "ACHIEVEMENTS" };
   if (EDUCATION.test(clean)) return { name: "education", label: "EDUCATION" };
-  if (CERTIFICATIONS.test(clean)) return { name: "certifications", label: "CERTIFICATIONS" };
+  if (CERTIFICATIONS.test(clean)) return { name: "certifications", label: clean.toUpperCase() };
   if (LANGUAGES.test(clean)) return { name: "languages", label: "LANGUAGES" };
   if (INTERESTS.test(clean)) return { name: "interests", label: "HOBBIES & INTERESTS" };
 
@@ -590,9 +641,21 @@ function isPersonNameLine(line: string): boolean {
   return isAllCaps || isTitle;
 }
 
+const LANGUAGE_TERMS = /\b(english|hindi|tamil|telugu|marathi|bengali|kannada|malayalam|urdu|french|german|spanish|mandarin|japanese|korean|arabic|gujarati|punjabi|odia|assamese)\b/i;
+const HOBBY_TERMS = /\b(hobby|hobbies|interest|interests|reading|listening|travelling|traveling|music|sports|cricket|football|chess|gaming|cooking|photography|dancing|singing|gardening|painting|swimming|hiking|cycling|yoga)\b/i;
+
+function isLanguageOrHobbyList(line: string): boolean {
+  const parts = line.split(/\s*[,|]\s*/).map((part) => part.trim()).filter(Boolean);
+  if (parts.length < 2) return false;
+  // A comma-separated list of known languages/skills is content, never the candidate's city.
+  return parts.every((part) => LANGUAGE_TERMS.test(part) || HOBBY_TERMS.test(part) || canonicalFor(part) !== null);
+}
+
 function looksLikeLocationLine(line: string): boolean {
   const clean = cleanOcrArtifacts(line).replace(/^(?:location|address|city|based in)\s*[:-]\s*/i, "").trim();
   if (!clean || clean.length > 80 || looksLikeContactLine(clean) || headingFor(clean)) return false;
+  // "English, Hindi" and "Reading Books, Travelling" are not the candidate's city.
+  if (isLanguageOrHobbyList(clean)) return false;
   // A university/college line is education, never the candidate's city.
   if (/\b(university|college|school|institute|academy|polytechnic)\b/i.test(clean)) return false;
   // "Remote | 2022 - Present" is an experience date context, not the candidate's location.
@@ -770,10 +833,15 @@ export function parseStructuredResume(text: string): ResumeDocument {
     }
     document.education = sortEducationReverseChronological(uniqueStrings(document.education));
     document.certifications = uniqueStrings(document.certifications).filter((line) => !isNoiseLine(line));
+    document.projectsHeading = practicalSectionHeading(document);
+    document.certificationsHeading = certificationsSectionHeading(document);
+    dedupeResumeDocument(document);
     return document;
   }
 
   document.header = extractCandidateHeader(text);
+  const practicalLabels: string[] = [];
+  const certificationLabels: string[] = [];
 
   for (let index = 0; index < headings.length; index += 1) {
     const heading = headings[index];
@@ -791,21 +859,36 @@ export function parseStructuredResume(text: string): ResumeDocument {
           ...parseSkillGroups(body.join("\n"), heading.name === "personalSkills" ? "Soft Skills" : "Technical"),
         ]);
         break;
-      case "experience":
-        document.experience.push(...entriesFromLines(body));
+      case "experience": {
+        const entries = entriesFromLines(body);
+        if (entries.length > 0) {
+          practicalLabels.push("EXPERIENCE");
+          document.experience.push(...entries);
+        }
         break;
-      case "projects":
-        document.projectsHeading = "EXPERIENCE / PROJECTS / HACKATHONS";
-        document.projects.push(...entriesFromLines(body));
+      }
+      case "projects": {
+        const entries = entriesFromLines(body);
+        if (entries.length > 0) {
+          practicalLabels.push(normalizePracticalLabel(heading.label) || "PROJECTS");
+          document.projects.push(...entries);
+        }
         break;
+      }
       case "achievements":
-        addLines(document.certifications, body, { preserveBullets: true });
+        if (body.some((line) => cleanLine(line))) {
+          certificationLabels.push(...(certificationLabelsFrom(heading.label).length ? certificationLabelsFrom(heading.label) : ["ACHIEVEMENTS"]));
+          addLines(document.certifications, body, { preserveBullets: true });
+        }
         break;
       case "education":
         addLines(document.education, body);
         break;
       case "certifications":
-        addLines(document.certifications, body, { preserveBullets: true });
+        if (body.some((line) => cleanLine(line))) {
+          certificationLabels.push(...(certificationLabelsFrom(heading.label).length ? certificationLabelsFrom(heading.label) : ["CERTIFICATIONS"]));
+          addLines(document.certifications, body, { preserveBullets: true });
+        }
         break;
       case "languages": {
         const items = parseAdditionalLines(body).flatMap((line) => splitItems(line).length ? splitItems(line) : [line]);
@@ -844,12 +927,15 @@ export function parseStructuredResume(text: string): ResumeDocument {
         const linesOut = parseAdditionalLines(remainingLines);
         if (linesOut.length === 0) break;
         if (/award|achievement|honou?r|accomplishment/i.test(heading.label)) {
+          const labels = certificationLabelsFrom(heading.label);
+          certificationLabels.push(...(labels.length ? labels : ["ACHIEVEMENTS"]));
           addLines(document.certifications, linesOut);
         } else if (/language/i.test(heading.label)) {
           document.additional.push({ heading: "LANGUAGES", lines: [linesOut.flatMap((line) => splitItems(line).length ? splitItems(line) : [line]).join(", ")] });
         } else if (/hobb|interest|activity/i.test(heading.label)) {
           document.additional.push({ heading: "HOBBIES & INTERESTS", lines: linesOut });
         } else if (/project|hackathon|coursework|practical/i.test(heading.label)) {
+          practicalLabels.push(normalizePracticalLabel(heading.label) || "PROJECTS");
           document.projects.push(...entriesFromLines(body));
         } else {
           document.additional.push({ heading: heading.label.toUpperCase(), lines: linesOut });
@@ -903,6 +989,8 @@ export function parseStructuredResume(text: string): ResumeDocument {
   // move coursework block into experience/projects section as a clean entry when no practical entries exist? no, keep as additional.
   document.education = sortEducationReverseChronological(uniqueStrings(pullContacts(document.education)));
   document.certifications = uniqueStrings(document.certifications).filter((line) => !isNoiseLine(line));
+  document.projectsHeading = orderedLabels(practicalLabels, PRACTICAL_LABEL_ORDER) || practicalSectionHeading(document);
+  document.certificationsHeading = orderedLabels(certificationLabels, ["CERTIFICATIONS", "ACHIEVEMENTS"]) || certificationsSectionHeading(document);
   document.summary = cleanSummaryText(document.summary);
   // Merge any recovered contacts but NEVER invent or replace the candidate name.
   const extracted = extractCandidateHeader(text);
@@ -947,6 +1035,159 @@ function documentContainsLine(document: ResumeDocument, line: string): boolean {
     if (!k) return false;
     return k === key || k.includes(key) || key.includes(k);
   });
+}
+
+/** Case/punctuation/space-insensitive key used to spot duplicates ("Soft Skills" == "SoftSkills"). */
+function duplicateKey(value: string): string {
+  // Known skills collapse synonyms too ("Teamwork" == "Collaboration", "TimeManagement" == "Time Management").
+  const canonical = canonicalFor(value) ?? canonicalFor(normalizeLoose(value));
+  return (canonical ?? normalizeLoose(value)).replace(/\s+/g, "");
+}
+
+/** Pretty spelling for a known skill listed without a space ("TimeManagement"). */
+function skillDisplayName(value: string): string {
+  if (canonicalFor(value)) return value;
+  const spaced = value.replace(/([a-z])([A-Z])/g, "$1 $2");
+  const canonical = canonicalFor(spaced);
+  return canonical ? displayLabel(canonical) : value;
+}
+
+function uniqueByKey(values: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const value of values) {
+    const key = duplicateKey(value);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+  }
+  return out;
+}
+
+function splitListLine(line: string): { parts: string[]; separator: string } {
+  const byPipe = line.split(/\s*[|•;]\s*/).map((part) => part.trim()).filter(Boolean);
+  if (byPipe.length > 1) return { parts: byPipe, separator: " | " };
+  const parts = line.split(/\s*,\s*/).map((part) => part.trim()).filter(Boolean);
+  if (parts.length > 1 && parts.every((part) => part.length <= 40)) return { parts, separator: ", " };
+  return { parts: [line.trim()], separator: ", " };
+}
+
+/** Remove duplicates within and across sections without dropping unique real content. */
+export function dedupeResumeDocument(document: ResumeDocument): void {
+  // Skill items are unique across every group; equal labels merge.
+  const mergedSkills: ResumeSkillGroup[] = [];
+  const seenSkill = new Set<string>();
+  const isSoftLabel = (label: string) => /^(?:soft|personal|interpersonal|behaviou?ral)\b/i.test(label);
+  // Keep soft skills in the soft group when the same item is listed twice.
+  const groupsInPriority = [...document.skills].sort((a, b) => Number(isSoftLabel(b.label)) - Number(isSoftLabel(a.label)));
+  for (const group of groupsInPriority) {
+    const labelKey = duplicateKey(group.label);
+    let target = mergedSkills.find((candidate) => duplicateKey(candidate.label) === labelKey);
+    if (!target) {
+      target = { label: group.label, items: [] };
+      mergedSkills.push(target);
+    }
+    for (const item of group.items) {
+      const key = duplicateKey(item);
+      if (!key || seenSkill.has(key)) continue;
+      seenSkill.add(key);
+      target.items.push(skillDisplayName(item));
+    }
+  }
+  // Restore the author's original group order.
+  const groupOrder = new Map(document.skills.map((group, index) => [duplicateKey(group.label), index]));
+  mergedSkills.sort((a, b) => (groupOrder.get(duplicateKey(a.label)) ?? 0) - (groupOrder.get(duplicateKey(b.label)) ?? 0));
+  document.skills = mergedSkills.filter((group) => group.items.length > 0);
+
+  document.education = uniqueByKey(document.education);
+  document.certifications = uniqueByKey(document.certifications);
+
+  const seenBullet = new Set<string>();
+  const seenDetail = new Set<string>();
+  for (const entry of [...document.experience, ...document.projects]) {
+    entry.details = entry.details.filter((value) => {
+      const key = duplicateKey(value);
+      if (!key || seenDetail.has(key)) return false;
+      seenDetail.add(key);
+      return true;
+    });
+    entry.bullets = entry.bullets.filter((value) => {
+      const key = duplicateKey(value);
+      if (!key || seenBullet.has(key)) return false;
+      seenBullet.add(key);
+      return true;
+    });
+  }
+
+  // The same entry must not appear under both Experience and Projects.
+  const experienceKeys = new Set(
+    document.experience.map((entry) => duplicateKey([entry.title, ...entry.details].join(" "))).filter(Boolean),
+  );
+  document.projects = document.projects.filter((entry) => {
+    const key = duplicateKey([entry.title, ...entry.details].join(" "));
+    if (!key || !experienceKeys.has(key)) return true;
+    const existing = document.experience.find(
+      (candidate) => duplicateKey([candidate.title, ...candidate.details].join(" ")) === key,
+    );
+    if (!existing) return true;
+    for (const bullet of entry.bullets) {
+      if (!existing.bullets.some((value) => duplicateKey(value) === duplicateKey(bullet))) existing.bullets.push(bullet);
+    }
+    return false;
+  });
+
+  // Additional Information never repeats a skill, education, certification or practical line.
+  const seen = new Set<string>();
+  const remember = (value: string) => {
+    const key = duplicateKey(value);
+    if (key) seen.add(key);
+  };
+  document.education.forEach(remember);
+  document.certifications.forEach(remember);
+  document.skills.forEach((group) => {
+    remember(group.label);
+    group.items.forEach(remember);
+  });
+  [...document.experience, ...document.projects].forEach((entry) => {
+    remember(entry.title);
+    entry.details.forEach(remember);
+    entry.bullets.forEach(remember);
+  });
+
+  const movedSoftSkills: string[] = [];
+  document.additional = document.additional
+    .map((block) => {
+      const lines: string[] = [];
+      for (const line of block.lines) {
+        const { parts, separator } = splitListLine(line);
+        const kept = parts.filter((part) => {
+          const key = duplicateKey(part);
+          if (!key || seen.has(key)) return false;
+          seen.add(key);
+          // A soft skill belongs in SKILLS, never under HOBBIES/LANGUAGES.
+          const canonical = canonicalFor(part);
+          if (canonical && categoryFor(canonical) === "soft") {
+            movedSoftSkills.push(part);
+            return false;
+          }
+          return true;
+        });
+        if (kept.length === 0) continue;
+        const value = kept.join(separator);
+        if (!lines.some((existing) => duplicateKey(existing) === duplicateKey(value))) lines.push(value);
+      }
+      return { heading: block.heading, lines };
+    })
+    .filter((block) => block.lines.length > 0);
+
+  if (movedSoftSkills.length > 0) {
+    let soft = document.skills.find((group) => /soft|personal/i.test(group.label));
+    if (!soft) {
+      soft = { label: "Soft Skills", items: [] };
+      document.skills.push(soft);
+    }
+    soft.items.push(...movedSoftSkills);
+  }
 }
 
 /** Safety net: make sure no real, non-boilerplate raw line is silently dropped. */
@@ -1026,6 +1267,7 @@ export function ensureResumeCompleteness(document: ResumeDocument, rawText: stri
     .filter(Boolean)
     .filter((value, index, all) => all.findIndex((candidate) => normalizeForMatch(candidate) === normalizeForMatch(value)) === index);
   document.header = [...(headerName ? [headerName] : []), ...(finalContacts.length ? [finalContacts.join(" | ")] : [])];
+  dedupeResumeDocument(document);
 }
 
 export function documentToPlainText(document: ResumeDocument): string {
@@ -1040,7 +1282,7 @@ export function documentToPlainText(document: ResumeDocument): string {
   }
   const practical = [...document.experience, ...document.projects];
   if (practical.length) {
-    lines.push("EXPERIENCE / PROJECTS / HACKATHONS");
+    lines.push(practicalSectionHeading(document) || "EXPERIENCE");
     for (const entry of practical) {
       const heading = [entry.title, ...entry.details].filter(Boolean).join(" | ");
       if (heading) lines.push(heading);
@@ -1048,7 +1290,9 @@ export function documentToPlainText(document: ResumeDocument): string {
       lines.push("");
     }
   }
-  if (document.certifications.length) lines.push("CERTIFICATIONS & ACHIEVEMENTS", ...document.certifications, "");
+  if (document.certifications.length) {
+    lines.push(certificationsSectionHeading(document) || "CERTIFICATIONS", ...document.certifications, "");
+  }
   for (const block of document.additional) {
     if (!block.lines.length) continue;
     lines.push(block.heading.toUpperCase(), ...block.lines, "");

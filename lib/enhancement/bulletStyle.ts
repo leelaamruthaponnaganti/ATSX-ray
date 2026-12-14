@@ -6,7 +6,7 @@ const WEAK_REPLACEMENTS: [RegExp, string][] = [
   [/\bresponsible for\b/gi, "delivered"],
   [/\bworked on\b/gi, "contributed to"],
   [/\bhelped with\b/gi, "supported"],
-  [/\bhelping with\b/gi, "supporting"],
+  [/\bhelping with\b/gi, "support for"],
   [/\bassisted with\b/gi, "supported"],
   [/\bassisted in\b/gi, "supported"],
   [/\bparticipated in\b/gi, "contributed to"],
@@ -16,10 +16,29 @@ const WEAK_REPLACEMENTS: [RegExp, string][] = [
   [/\btasked with\b/gi, "owned"],
 ];
 
+// Second choice when the obvious replacement verb is already in the bullet.
+const REPLACEMENT_VARIANTS: Record<string, string[]> = {
+  delivered: ["delivered", "managed", "owned"],
+  "contributed to": ["contributed to", "supported", "partnered on"],
+  supported: ["supported", "handled", "assisted with"],
+  "support for": ["support for", "assistance with"],
+  improved: ["improved", "strengthened"],
+  owned: ["owned", "managed"],
+};
+
+function replacementFor(replacement: string, current: string): string {
+  const used = new Set(current.toLowerCase().match(/\b[a-z]+\b/g) ?? []);
+  const variants = REPLACEMENT_VARIANTS[replacement] ?? [replacement];
+  return variants.find((variant) => !used.has(variant.split(" ")[0])) ?? replacement;
+}
+
 const ACCEPTED_VERBS = new Set([
   ...ACTION_VERB_STARTERS.map((verb) => verb.toLowerCase()),
   "contributed",
   "supporting",
+  // Common past-tense starters that are strong enough and must not get a second verb.
+  "handled",
+  "fixed",
 ]);
 
 export function stripBulletMarker(value: string): string {
@@ -28,19 +47,21 @@ export function stripBulletMarker(value: string): string {
 
 export function applyWeakReplacements(value: string): string {
   let clean = value.trim();
-  for (const [pattern, replacement] of WEAK_REPLACEMENTS) clean = clean.replace(pattern, replacement);
+  for (const [pattern, replacement] of WEAK_REPLACEMENTS) {
+    clean = clean.replace(pattern, () => replacementFor(replacement, clean));
+  }
   return clean.replace(/\brealtime\b/gi, "real-time");
 }
 
 export function chooseVerb(text: string): string {
   const lower = text.toLowerCase();
-  if (/application|website|web app|platform|system/.test(lower)) return "Engineered";
-  if (/improv|optimi|reduc|increas|lift|speed|performance|latency/.test(lower)) return "Optimized";
-  if (/test|quality|bug|defect|coverage/.test(lower)) return "Implemented";
-  if (/design|ui|layout|accessib|component/.test(lower)) return "Designed";
-  if (/mentor|led|lead|team|stakeholder|coordinat/.test(lower)) return "Led";
-  if (/maintain|support|fix|triage|troubleshoot|ticket|incident/.test(lower)) return "Resolved";
-  if (/build|develop|creat|implement|deploy/.test(lower)) return "Built";
+  if (/\b(?:application|website|web app|platform|system)\b/.test(lower)) return "Engineered";
+  if (/\b(?:improv|optimi|reduc|increas|lift|speed|performance|latency)/.test(lower)) return "Optimized";
+  if (/\b(?:test|testing|quality|bug|defect|coverage)\b/.test(lower)) return "Implemented";
+  if (/\bui\b|\b(?:design|layout|accessib|component)/.test(lower)) return "Designed";
+  if (/\b(?:mentor|led|lead|team|stakeholder|coordinat)/.test(lower)) return "Led";
+  if (/\b(?:maintain|support|fix|triage|troubleshoot|ticket|incident)/.test(lower)) return "Resolved";
+  if (/\b(?:build|develop|creat|implement|deploy)/.test(lower)) return "Built";
   return "Delivered";
 }
 

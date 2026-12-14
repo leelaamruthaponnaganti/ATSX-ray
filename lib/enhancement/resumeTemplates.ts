@@ -1,4 +1,4 @@
-import { isDateOnlyLine, splitResumeHeader, type ResumeBlock, type ResumeDocument, type ResumeEntry, type ResumeSkillGroup } from "./resumeStructure.ts";
+import { certificationsSectionHeading, isDateOnlyLine, practicalSectionHeading, splitResumeHeader, type ResumeBlock, type ResumeDocument, type ResumeEntry, type ResumeSkillGroup } from "./resumeStructure.ts";
 
 export type ResumeTemplateId = "classic-ats" | "modern-clean" | "fresher-entry";
 
@@ -210,8 +210,8 @@ export function buildResumeSections(document: ResumeDocument, id: ResumeTemplate
     summary: { key: "summary", heading: "PROFESSIONAL SUMMARY", lines: document.summary.trim() ? [document.summary.trim()] : [] },
     education: { key: "education", heading: "EDUCATION", lines: education },
     skills: { key: "skills", heading: "SKILLS", lines: skills },
-    experienceProjects: { key: "experienceProjects", heading: document.projectsHeading?.trim() || "EXPERIENCE / PROJECTS / HACKATHONS", lines: practical },
-    certificationsAchievements: { key: "certificationsAchievements", heading: "CERTIFICATIONS & ACHIEVEMENTS", lines: certs },
+    experienceProjects: { key: "experienceProjects", heading: practicalSectionHeading(document) || "EXPERIENCE", lines: practical },
+    certificationsAchievements: { key: "certificationsAchievements", heading: certificationsSectionHeading(document) || "CERTIFICATIONS", lines: certs },
     additional: { key: "additional", heading: "ADDITIONAL INFORMATION", lines: additionalLines },
   };
 

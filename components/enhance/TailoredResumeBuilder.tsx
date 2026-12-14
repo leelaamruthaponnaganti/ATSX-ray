@@ -261,7 +261,7 @@ export function TailoredResumeBuilder({ result, jobDescription }: Props) {
                     <span key={keyword} className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">{keyword}</span>
                   ))
                 ) : (
-                  <span className="text-[11px] text-slate-400">Added to Skills only.</span>
+                  <span className="text-[11px] text-slate-400">No extra keywords needed — your real skills already cover them.</span>
                 )}
               </div>
             </div>
